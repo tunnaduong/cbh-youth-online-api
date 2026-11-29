@@ -665,11 +665,14 @@ Route::prefix('v1.0')->group(function () {
       Route::patch('/feedback/{id}', [FeedbackController::class, 'adminUpdate']);
       Route::delete('/feedback/{id}', [FeedbackController::class, 'adminDestroy']);
 
-      // Confessions moderation (review, assign #CBHCFS number, copy to Facebook page)
+      // Confessions moderation (review, assign #CBHCFS number, auto-publish/schedule to Facebook page)
       Route::get('/confessions', [ConfessionController::class, 'adminIndex']);
       Route::get('/confessions/stats', [ConfessionController::class, 'adminStats']);
+      Route::post('/confessions/publish-batch', [ConfessionController::class, 'adminPublishBatchToFacebook']);
       Route::patch('/confessions/{id}', [ConfessionController::class, 'adminUpdate']);
       Route::post('/confessions/{id}/approve', [ConfessionController::class, 'adminApprove']);
+      Route::post('/confessions/{id}/schedule', [ConfessionController::class, 'adminSchedule']);
+      Route::post('/confessions/{id}/publish-facebook', [ConfessionController::class, 'adminPublishToFacebook']);
       Route::post('/confessions/{id}/mark-posted', [ConfessionController::class, 'adminMarkPosted']);
       Route::delete('/confessions/{id}', [ConfessionController::class, 'adminDestroy']);
 

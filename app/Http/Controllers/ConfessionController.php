@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Mail\ConfessionReceivedMail;
 use App\Models\AuthAccount;
 use App\Models\Confession;
+use App\Services\FacebookPageService;
+use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -16,10 +18,15 @@ use Illuminate\Validation\Rule;
 /**
  * Anonymous confession submissions for the CBH Youth Online Facebook page.
  * Public submit needs no login (and stores no user_id); admins review,
- * assign sequential #CBHCFS numbers, copy formatted text and track posted state.
+ * assign sequential #CBHCFS numbers, and either publish automatically to the
+ * Facebook Page (immediately or on a schedule) or copy formatted text manually.
  */
 class ConfessionController extends Controller
 {
+  public function __construct(private FacebookPageService $facebook)
+  {
+  }
+
   /**
    * POST /v1.0/confessions - public anonymous submission (supports multipart
    * with optional images[] up to 4 files).
@@ -123,7 +130,13 @@ class ConfessionController extends Controller
    */
   public function adminIndex(Request $request)
   {
-    $query = Confession::with(['reviewer:id,username'])->latest();
+    $query = Confession::with(['reviewer:id,username']);
+
+    if ($request->input('status') === 'scheduled') {
+      $query->orderBy('scheduled_at')->orderBy('id');
+    } else {
+      $query->latest();
+    }
 
     foreach (['status', 'category'] as $filter) {
       if ($request->filled($filter)) {
@@ -171,6 +184,8 @@ class ConfessionController extends Controller
     return response()->json([
       'total' => (int) $byStatus->sum(),
       'next_cfs_number' => $maxNumber + 1,
+      'facebook_configured' => $this->facebook->isConfigured(),
+      'auto_publish_on_approve' => $this->facebook->autoPublishOnApprove(),
       'by_status' => collect(Confession::STATUSES)->mapWithKeys(fn($s) => [$s => (int) ($byStatus[$s] ?? 0)]),
       'by_category' => collect(Confession::CATEGORIES)->mapWithKeys(fn($c) => [$c => (int) ($byCategory[$c] ?? 0)]),
     ]);
@@ -194,13 +209,29 @@ class ConfessionController extends Controller
         'min:1',
         Rule::unique('cyo_confessions', 'cfs_number')->ignore($confession->id),
       ],
+      'scheduled_at' => 'nullable|date',
       'admin_notes' => 'nullable|string|max:2000',
       'facebook_post_url' => 'nullable|url|starts_with:https://,http://|max:500',
     ], [
       'cfs_number.unique' => 'Số confession này đã được sử dụng cho bài khác.',
       'cfs_number.min' => 'Số confession phải lớn hơn 0.',
+      'scheduled_at.date' => 'Thời gian lên lịch không hợp lệ.',
       'facebook_post_url.url' => 'Liên kết bài đăng Facebook không hợp lệ.',
     ]);
+
+    if (($validated['status'] ?? null) === 'scheduled') {
+      $sched = $validated['scheduled_at'] ?? $confession->scheduled_at;
+      if (!$sched) {
+        return response()->json([
+          'message' => 'Vui lòng chọn thời gian lên lịch đăng bài.',
+        ], 422);
+      }
+      if (Carbon::parse($sched)->isPast()) {
+        return response()->json([
+          'message' => 'Thời gian lên lịch phải ở tương lai.',
+        ], 422);
+      }
+    }
 
     $updated = DB::transaction(function () use ($confession, $validated, $request) {
       $locked = Confession::lockForUpdate()->findOrFail($confession->id);
@@ -220,17 +251,32 @@ class ConfessionController extends Controller
       }
 
       // Assign or override #CBHCFS number: auto-assign the next sequential
-      // number when moving into approved/posted without one yet.
+      // number when moving into approved/scheduled/posted without one yet.
       if (array_key_exists('cfs_number', $validated)) {
         $data['cfs_number'] = $validated['cfs_number'];
-      } elseif (in_array($newStatus, ['approved', 'posted'], true) && !$locked->cfs_number) {
+      } elseif (in_array($newStatus, ['approved', 'scheduled', 'posted'], true) && !$locked->cfs_number) {
         $data['cfs_number'] = Confession::nextCfsNumber();
       }
 
-      if ($newStatus === 'posted' && !$locked->posted_at) {
-        $data['posted_at'] = now();
-      } elseif ($newStatus !== 'posted' && array_key_exists('status', $validated)) {
+      if (array_key_exists('scheduled_at', $validated)) {
+        $data['scheduled_at'] = $validated['scheduled_at'] ? Carbon::parse($validated['scheduled_at']) : null;
+      }
+
+      if ($newStatus === 'scheduled') {
+        $data['publish_error'] = null;
+        $data['publish_attempts'] = 0;
         $data['posted_at'] = null;
+      } elseif ($newStatus === 'posted') {
+        if (!$locked->posted_at) {
+          $data['posted_at'] = now();
+        }
+        $data['scheduled_at'] = null;
+        $data['publish_error'] = null;
+      } elseif (array_key_exists('status', $validated)) {
+        $data['posted_at'] = null;
+        if ($newStatus !== 'scheduled') {
+          $data['scheduled_at'] = null;
+        }
       }
 
       $data['reviewed_by'] = $request->user()->id;
@@ -248,16 +294,190 @@ class ConfessionController extends Controller
   }
 
   /**
-   * POST /v1.0/admin/confessions/{id}/approve - quick approve & assign #CBHCFS number.
+   * POST /v1.0/admin/confessions/{id}/approve
+   *
+   * Supports three modes:
+   * - `publish_mode = "now"` (default when FB is configured & auto-publish enabled):
+   *   approves, assigns #CBHCFS number, and immediately posts to the Facebook Page.
+   * - `publish_mode = "schedule"`: approves, assigns #CBHCFS number, and schedules
+   *   auto-posting at `scheduled_at`.
+   * - `publish_mode = "manual"`: approves & assigns #CBHCFS number only (manual copy).
    */
   public function adminApprove(Request $request, $id)
   {
-    $request->merge(['status' => 'approved']);
-    return $this->adminUpdate($request, $id);
+    $defaultMode = $this->facebook->autoPublishOnApprove() ? 'now' : 'manual';
+
+    $validated = $request->validate([
+      'publish_mode' => ['nullable', Rule::in(['now', 'schedule', 'manual'])],
+      'scheduled_at' => 'nullable|date|after:now',
+      'include_alias' => 'nullable|boolean',
+    ], [
+      'scheduled_at.date' => 'Thời gian lên lịch không hợp lệ.',
+      'scheduled_at.after' => 'Thời gian lên lịch phải ở tương lai.',
+    ]);
+
+    $mode = $validated['publish_mode'] ?? $defaultMode;
+    $includeAlias = array_key_exists('include_alias', $validated)
+      ? (bool) $validated['include_alias']
+      : true;
+
+    if ($mode === 'schedule' && empty($validated['scheduled_at'])) {
+      return response()->json([
+        'message' => 'Vui lòng chọn thời gian lên lịch đăng lên Facebook.',
+      ], 422);
+    }
+
+    // Step 1: Atomically approve & guarantee a sequential #CBHCFS number.
+    $confession = DB::transaction(function () use ($id, $mode, $validated, $request) {
+      $locked = Confession::lockForUpdate()->findOrFail($id);
+      $cfsNumber = $locked->cfs_number ?: Confession::nextCfsNumber();
+
+      $locked->update([
+        'cfs_number' => $cfsNumber,
+        'status' => $mode === 'schedule' ? 'scheduled' : 'approved',
+        'scheduled_at' => $mode === 'schedule' ? Carbon::parse($validated['scheduled_at']) : null,
+        'publish_error' => null,
+        'publish_attempts' => 0,
+        'reviewed_by' => $request->user()->id,
+        'reviewed_at' => now(),
+      ]);
+
+      return $locked->fresh(['reviewer:id,username']);
+    });
+
+    if ($mode === 'schedule') {
+      $when = $confession->scheduled_at->timezone('Asia/Ho_Chi_Minh')->format('H:i d/m/Y');
+      return response()->json([
+        'message' => "Đã duyệt #CBHCFS{$confession->cfs_number} và lên lịch đăng Facebook lúc {$when}.",
+        'published' => false,
+        'scheduled' => true,
+        'confession' => $confession,
+      ]);
+    }
+
+    if ($mode === 'manual') {
+      return response()->json([
+        'message' => "Đã duyệt và cấp mã #CBHCFS{$confession->cfs_number}.",
+        'published' => false,
+        'confession' => $confession,
+      ]);
+    }
+
+    // Step 2 (mode === 'now'): Publish immediately to Facebook Page.
+    return $this->executeFacebookPublish($confession, $includeAlias, $request->user()->id);
   }
 
   /**
-   * POST /v1.0/admin/confessions/{id}/mark-posted - mark as published to Facebook.
+   * POST /v1.0/admin/confessions/{id}/schedule - schedule or reschedule an existing confession.
+   */
+  public function adminSchedule(Request $request, $id)
+  {
+    $request->merge(['publish_mode' => 'schedule']);
+    return $this->adminApprove($request, $id);
+  }
+
+  /**
+   * POST /v1.0/admin/confessions/{id}/publish-facebook - publish immediately to Facebook Page.
+   */
+  public function adminPublishToFacebook(Request $request, $id)
+  {
+    $validated = $request->validate([
+      'include_alias' => 'nullable|boolean',
+    ]);
+    $includeAlias = array_key_exists('include_alias', $validated)
+      ? (bool) $validated['include_alias']
+      : true;
+
+    $confession = DB::transaction(function () use ($id, $request) {
+      $locked = Confession::lockForUpdate()->findOrFail($id);
+      if (!$locked->cfs_number) {
+        $locked->cfs_number = Confession::nextCfsNumber();
+      }
+      if ($locked->status === 'pending' || $locked->status === 'rejected') {
+        $locked->status = 'approved';
+      }
+      $locked->reviewed_by = $request->user()->id;
+      $locked->reviewed_at = now();
+      $locked->save();
+      return $locked->fresh(['reviewer:id,username']);
+    });
+
+    return $this->executeFacebookPublish($confession, $includeAlias, $request->user()->id);
+  }
+
+  /**
+   * POST /v1.0/admin/confessions/publish-batch - publish multiple confessions as
+   * one combined Facebook Page post (useful for Sunday batches).
+   */
+  public function adminPublishBatchToFacebook(Request $request)
+  {
+    $validated = $request->validate([
+      'ids' => 'required|array|min:1|max:20',
+      'ids.*' => 'integer|exists:cyo_confessions,id',
+      'include_alias' => 'nullable|boolean',
+    ], [
+      'ids.required' => 'Vui lòng chọn ít nhất một confession.',
+    ]);
+
+    if (!$this->facebook->isConfigured()) {
+      return response()->json([
+        'message' => 'Chưa cấu hình FACEBOOK_PAGE_ID hoặc FACEBOOK_PAGE_ACCESS_TOKEN trên máy chủ.',
+      ], 422);
+    }
+
+    $includeAlias = array_key_exists('include_alias', $validated)
+      ? (bool) $validated['include_alias']
+      : true;
+
+    // Assign sequential #CBHCFS numbers to any unnumbered items first.
+    $confessions = DB::transaction(function () use ($validated, $request) {
+      $rows = Confession::whereIn('id', $validated['ids'])
+        ->lockForUpdate()
+        ->orderByRaw('cfs_number IS NULL, cfs_number ASC, id ASC')
+        ->get();
+
+      foreach ($rows as $row) {
+        if (!$row->cfs_number) {
+          $row->cfs_number = Confession::nextCfsNumber();
+          $row->reviewed_by = $request->user()->id;
+          $row->reviewed_at = now();
+          $row->save();
+        }
+      }
+
+      return $rows->sortBy('cfs_number')->values();
+    });
+
+    try {
+      $result = $this->facebook->publishBatch($confessions, $includeAlias);
+    } catch (\Throwable $e) {
+      return response()->json([
+        'message' => 'Đăng bài tổng hợp lên Facebook thất bại: ' . $e->getMessage(),
+      ], 422);
+    }
+
+    $now = now();
+    Confession::whereIn('id', $confessions->pluck('id'))->update([
+      'status' => 'posted',
+      'facebook_post_id' => $result['post_id'],
+      'facebook_post_url' => $result['post_url'],
+      'posted_at' => $now,
+      'scheduled_at' => null,
+      'publish_error' => null,
+      'reviewed_by' => $request->user()->id,
+      'reviewed_at' => $now,
+    ]);
+
+    return response()->json([
+      'message' => "Đã đăng gộp {$confessions->count()} confession lên fanpage Facebook!",
+      'facebook_post_id' => $result['post_id'],
+      'facebook_post_url' => $result['post_url'],
+      'count' => $confessions->count(),
+    ]);
+  }
+
+  /**
+   * POST /v1.0/admin/confessions/{id}/mark-posted - mark as published manually to Facebook.
    */
   public function adminMarkPosted(Request $request, $id)
   {
@@ -285,5 +505,46 @@ class ConfessionController extends Controller
     $confession->delete();
 
     return response()->json(['message' => 'Đã xóa confession.']);
+  }
+
+  /**
+   * Shared publish executor: keeps the confession approved even if Facebook fails
+   * so admins never lose the #CBHCFS number and can retry cleanly.
+   */
+  private function executeFacebookPublish(Confession $confession, bool $includeAlias, int $reviewerId)
+  {
+    try {
+      $result = $this->facebook->publishConfession($confession, $includeAlias);
+
+      $confession->update([
+        'status' => 'posted',
+        'facebook_post_id' => $result['post_id'],
+        'facebook_post_url' => $result['post_url'],
+        'posted_at' => now(),
+        'scheduled_at' => null,
+        'publish_error' => null,
+        'reviewed_by' => $reviewerId,
+        'reviewed_at' => now(),
+      ]);
+
+      return response()->json([
+        'message' => "Đã đăng #CBHCFS{$confession->cfs_number} lên fanpage Facebook!",
+        'published' => true,
+        'confession' => $confession->fresh(['reviewer:id,username']),
+      ]);
+    } catch (\Throwable $e) {
+      $errorMsg = mb_substr($e->getMessage(), 0, 2000);
+      $confession->update([
+        'publish_attempts' => ($confession->publish_attempts ?? 0) + 1,
+        'publish_error' => $errorMsg,
+      ]);
+
+      return response()->json([
+        'message' => "Đã duyệt #CBHCFS{$confession->cfs_number}, nhưng đăng Facebook thất bại: {$errorMsg}",
+        'published' => false,
+        'publish_error' => $errorMsg,
+        'confession' => $confession->fresh(['reviewer:id,username']),
+      ], 200);
+    }
   }
 }

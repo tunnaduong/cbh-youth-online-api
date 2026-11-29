@@ -43,6 +43,7 @@ class Confession extends Model
   public const STATUSES = [
     'pending',
     'approved',
+    'scheduled',
     'posted',
     'rejected',
   ];
@@ -59,8 +60,12 @@ class Confession extends Model
     'status',
     'admin_notes',
     'facebook_post_url',
+    'facebook_post_id',
+    'publish_error',
+    'publish_attempts',
     'reviewed_by',
     'reviewed_at',
+    'scheduled_at',
     'posted_at',
     'platform',
     'ip_hash',
@@ -72,7 +77,9 @@ class Confession extends Model
     'cfs_number' => 'integer',
     'image_urls' => 'array',
     'agreed_rules' => 'boolean',
+    'publish_attempts' => 'integer',
     'reviewed_at' => 'datetime',
+    'scheduled_at' => 'datetime',
     'posted_at' => 'datetime',
   ];
 

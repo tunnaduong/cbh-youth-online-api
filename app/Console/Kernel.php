@@ -29,6 +29,10 @@ class Kernel extends ConsoleKernel
         $schedule->command('stories:cleanup-expired')
             ->hourly()
             ->withoutOverlapping();
+
+        $schedule->command('confessions:publish-scheduled')
+            ->everyMinute()
+            ->withoutOverlapping();
     }
 
     /**

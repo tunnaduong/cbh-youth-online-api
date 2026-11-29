@@ -43,6 +43,17 @@ return [
         'redirect' => env('FACEBOOK_REDIRECT_URI'),
     ],
 
+    // Facebook Page Graph API publishing for CBH Confession (/admin/confessions).
+    // Requires a Page Access Token with `pages_manage_posts` & `pages_read_engagement`.
+    'facebook_page' => [
+        'page_id' => env('FACEBOOK_PAGE_ID'),
+        'access_token' => env('FACEBOOK_PAGE_ACCESS_TOKEN'),
+        'graph_version' => env('FACEBOOK_GRAPH_VERSION', 'v21.0'),
+        'auto_publish_on_approve' => filter_var(env('FACEBOOK_AUTO_PUBLISH_ON_APPROVE', true), FILTER_VALIDATE_BOOLEAN),
+        'media_base_url' => env('FACEBOOK_MEDIA_BASE_URL', 'https://api.chuyenbienhoa.com'),
+        'site_confession_url' => env('FACEBOOK_CONFESSION_URL', 'https://www.chuyenbienhoa.com/confession'),
+    ],
+
   // Cloudflare Turnstile on the web login (AuthController::passesBotCheck).
   // Empty = no check. The site key lives in the web app
   // (NEXT_PUBLIC_TURNSTILE_SITE_KEY).
