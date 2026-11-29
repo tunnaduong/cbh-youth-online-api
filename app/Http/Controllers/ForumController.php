@@ -87,8 +87,8 @@ class ForumController extends Controller
     $postCount = Topic::count();
     $commentCount = TopicComment::count();
 
-    // Lấy online record với recorded_at
-    $onlineRecord = DB::table('cyo_online_record')->first();
+    // Lấy online record với recorded_at và thống kê lượt truy cập
+    $onlineRecord = DB::table('cyo_online_record')->orderBy('id')->first();
     $record = (object) [
       'max_online' => $onlineRecord ? $onlineRecord->max_online : 0,
       'recorded_at' => $onlineRecord ? $onlineRecord->recorded_at : now()
@@ -97,6 +97,7 @@ class ForumController extends Controller
     // Get online users stats from OnlineUserController
     $onlineUserController = new \App\Http\Controllers\OnlineUserController();
     $visitors = $onlineUserController->getStats()->getData(true);
+    $visitStats = $onlineUserController->getVisitStats($onlineRecord);
 
     // Additional fallback: If no visitors are tracked, assume at least 1 guest
     if ($visitors['total'] === 0) {
@@ -130,6 +131,8 @@ class ForumController extends Controller
         'userCount' => $userCount,
         'postCount' => $postCount,
         'commentCount' => $commentCount,
+        'totalVisits' => $visitStats['total_visits'],
+        'todayVisits' => $visitStats['today_visits'],
         'record' => $record,
         'visitors' => $visitors,
         'latestUser' => $latestUser,

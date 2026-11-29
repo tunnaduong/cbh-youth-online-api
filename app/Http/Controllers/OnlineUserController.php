@@ -8,6 +8,7 @@ use App\Models\OnlineRecord;
 use App\Models\AuthAccount;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class OnlineUserController extends Controller
 {
@@ -55,7 +56,7 @@ class OnlineUserController extends Controller
           ->delete();
 
         // Tạo record mới
-        OnlineUser::create([
+        $onlineUser = OnlineUser::create([
           'user_id' => $userId,
           'last_activity' => $now,
           'ip_address' => $ip,
@@ -74,7 +75,7 @@ class OnlineUserController extends Controller
           ->delete();
 
         // Tạo record mới
-        OnlineUser::create([
+        $onlineUser = OnlineUser::create([
           'user_id' => null,
           'last_activity' => $now,
           'ip_address' => $ip,
@@ -84,8 +85,8 @@ class OnlineUserController extends Controller
         ]);
       }
 
-      // Cập nhật kỷ lục max online
-      $this->updateMaxOnline();
+      // Cập nhật kỷ lục max online và thống kê lượt truy cập (tổng & hôm nay)
+      $this->updateOnlineRecord((int) $onlineUser->id, $now);
 
       return response()->json(['message' => 'Online user tracked successfully.']);
     });
@@ -115,28 +116,128 @@ class OnlineUserController extends Controller
     ]);
   }
 
+  /**
+   * Get total visits (synced with cyo_online_users.id) and today's visit count.
+   */
+  public function getVisitStats(?object $onlineRecord = null): array
+  {
+    if ($onlineRecord === null) {
+      $onlineRecord = DB::table('cyo_online_record')->orderBy('id')->first();
+    }
+
+    $storedTotal = (int) ($onlineRecord->total_visits ?? 0);
+    $maxId = (int) (OnlineUser::max('id') ?? 0);
+    $totalVisits = max($storedTotal, $maxId);
+
+    if ($totalVisits === 0) {
+      $totalVisits = $this->getAutoIncrementTotal();
+    }
+
+    $today = Carbon::today()->toDateString();
+
+    if ($onlineRecord && property_exists($onlineRecord, 'today_date')) {
+      $recordDate = $onlineRecord->today_date
+        ? substr((string) $onlineRecord->today_date, 0, 10)
+        : null;
+      $todayVisits = $recordDate === $today
+        ? (int) ($onlineRecord->today_visits ?? 0)
+        : 0;
+    } else {
+      // Pre-migration fallback before cyo_online_record has today_* columns
+      $todayVisits = (int) OnlineUser::where('last_activity', '>=', Carbon::today())->count();
+    }
+
+    return [
+      'total_visits' => $totalVisits,
+      'today_visits' => $todayVisits,
+    ];
+  }
+
+  /**
+   * Read cyo_online_users AUTO_INCREMENT - 1 on MySQL/MariaDB as a fallback when the table is empty.
+   */
+  protected function getAutoIncrementTotal(): int
+  {
+    try {
+      if (in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
+        $tableName = DB::getTablePrefix() . 'cyo_online_users';
+        $row = DB::selectOne(
+          'SELECT AUTO_INCREMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?',
+          [$tableName]
+        );
+        if ($row && isset($row->AUTO_INCREMENT) && (int) $row->AUTO_INCREMENT > 1) {
+          return (int) $row->AUTO_INCREMENT - 1;
+        }
+      }
+    } catch (\Throwable $e) {
+      // Ignore on drivers or environments without information_schema access
+    }
+
+    return 0;
+  }
+
   public function updateMaxOnline()
   {
-    $total = OnlineUser::where('last_activity', '>=', Carbon::now()->subMinutes(5))->count();
-    $record = OnlineRecord::first();
+    $this->updateOnlineRecord();
+  }
+
+  /**
+   * Atomically update max_online and (when tracking a visit) total_visits / today_visits.
+   */
+  public function updateOnlineRecord(?int $onlineUserId = null, ?Carbon $now = null): void
+  {
+    $now = $now ?? Carbon::now();
+    $today = $now->toDateString();
+    $total = OnlineUser::where('last_activity', '>=', $now->copy()->subMinutes(5))->count();
+    $record = OnlineRecord::orderBy('id')->lockForUpdate()->first();
 
     if (!$record) {
-      OnlineRecord::create([
+      $data = [
         'id' => 1,
         'max_online' => $total,
-        'recorded_at' => now(),
-      ]);
-    } elseif ($total > $record->max_online) {
-      $record->update([
-        'max_online' => $total,
-        'recorded_at' => now(),
-      ]);
+        'recorded_at' => $now,
+      ];
+
+      if ($onlineUserId !== null && Schema::hasColumn('cyo_online_record', 'total_visits')) {
+        $data['total_visits'] = $onlineUserId;
+        $data['today_visits'] = 1;
+        $data['today_date'] = $today;
+      }
+
+      OnlineRecord::create($data);
+      return;
+    }
+
+    $updates = [];
+
+    if ($total > (int) $record->max_online) {
+      $updates['max_online'] = $total;
+      $updates['recorded_at'] = $now;
+    }
+
+    if ($onlineUserId !== null && array_key_exists('total_visits', $record->getAttributes())) {
+      $storedTotal = (int) ($record->total_visits ?? 0);
+      $updates['total_visits'] = $onlineUserId > $storedTotal
+        ? $onlineUserId
+        : $storedTotal + 1;
+
+      $recordDate = $record->today_date
+        ? substr((string) $record->today_date, 0, 10)
+        : null;
+      $updates['today_visits'] = $recordDate === $today
+        ? (int) ($record->today_visits ?? 0) + 1
+        : 1;
+      $updates['today_date'] = $today;
+    }
+
+    if (!empty($updates)) {
+      $record->update($updates);
     }
   }
 
   public function getMaxOnline()
   {
-    $record = OnlineRecord::first();
+    $record = OnlineRecord::orderBy('id')->first();
     return response()->json($record);
   }
 }
