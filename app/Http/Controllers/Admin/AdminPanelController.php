@@ -8,6 +8,7 @@ use App\Jobs\SendAdminBroadcast;
 use App\Models\AdminBroadcast;
 use App\Models\AdminMessageAccessLog;
 use App\Models\AuditLog;
+use App\Models\Confession;
 use App\Models\Feedback;
 use App\Models\ModerationQueue;
 use App\Models\StudentVerification;
@@ -98,6 +99,7 @@ class AdminPanelController extends Controller
       'pending_moderation' => ModerationQueue::where('status', 'pending')->count(),
       'pending_violations' => ViolationReport::where('status', 'pending')->count(),
       'new_feedback' => Feedback::where('status', 'new')->count(),
+      'pending_confessions' => Confession::where('status', 'pending')->count(),
       'pending_student_verifications' => StudentVerification::where('status', 'pending')->count(),
       'conversations' => Conversation::count(),
       'messages_today' => Message::whereDate('created_at', today())->count(),

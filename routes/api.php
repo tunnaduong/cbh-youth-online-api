@@ -7,6 +7,7 @@ use App\Http\Controllers\CallController;
 use App\Http\Controllers\ChatController;
 use App\Http\Controllers\ExamScoreController;
 use App\Http\Controllers\TimetableController;
+use App\Http\Controllers\ConfessionController;
 use App\Http\Controllers\FeedbackController;
 use App\Http\Controllers\FileUploadController;
 use App\Http\Controllers\FollowController;
@@ -208,6 +209,9 @@ Route::prefix('v1.0')->group(function () {
 
   // In-app bug reports & suggestions (guests allowed, replaces the Google Form)
   Route::middleware(['optional.auth', 'throttle:feedback'])->post('/feedback', [FeedbackController::class, 'store']);
+
+  // Anonymous confessions for CBH Youth Online Facebook page (no auth needed)
+  Route::middleware('throttle:confession')->post('/confessions', [ConfessionController::class, 'store']);
 
   // Online Users (Public)
   Route::get('/online-users/stats', [OnlineUserController::class, 'getStats']);
@@ -660,6 +664,14 @@ Route::prefix('v1.0')->group(function () {
       Route::get('/feedback/stats', [FeedbackController::class, 'adminStats']);
       Route::patch('/feedback/{id}', [FeedbackController::class, 'adminUpdate']);
       Route::delete('/feedback/{id}', [FeedbackController::class, 'adminDestroy']);
+
+      // Confessions moderation (review, assign #CBHCFS number, copy to Facebook page)
+      Route::get('/confessions', [ConfessionController::class, 'adminIndex']);
+      Route::get('/confessions/stats', [ConfessionController::class, 'adminStats']);
+      Route::patch('/confessions/{id}', [ConfessionController::class, 'adminUpdate']);
+      Route::post('/confessions/{id}/approve', [ConfessionController::class, 'adminApprove']);
+      Route::post('/confessions/{id}/mark-posted', [ConfessionController::class, 'adminMarkPosted']);
+      Route::delete('/confessions/{id}', [ConfessionController::class, 'adminDestroy']);
 
       Route::get('/study-materials', 'studyMaterials');
       Route::patch('/study-materials/{id}', 'updateStudyMaterial');

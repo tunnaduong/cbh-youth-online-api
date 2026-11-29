@@ -56,6 +56,13 @@ class RouteServiceProvider extends ServiceProvider
       return [Limit::perMinute(3)->by('feedback-min:' . $key), Limit::perDay(20)->by('feedback-day:' . $key)];
     });
 
+    // Anonymous confessions are completely public (no user_id stored), so
+    // rate-limit by IP to keep spam out of the moderation queue.
+    RateLimiter::for('confession', function (Request $request) {
+      $key = $request->ip() ?: 'unknown';
+      return [Limit::perMinute(3)->by('cfs-min:' . $key), Limit::perDay(15)->by('cfs-day:' . $key)];
+    });
+
     $this->routes(function () {
       Route::middleware('api')
         ->group(base_path('routes/api.php'));
