@@ -2,9 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Mail\ConfessionReceivedMail;
+use App\Models\AuthAccount;
 use App\Models\Confession;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
@@ -76,6 +80,8 @@ class ConfessionController extends Controller
       'ip_hash' => $ipHash,
     ]);
 
+    $this->notifyAdmins($confession);
+
     return response()->json([
       'message' => 'Đã gửi confession thành công! Bài của bạn đang chờ quản trị viên duyệt trước khi đăng lên fanpage.',
       'confession' => [
@@ -84,6 +90,30 @@ class ConfessionController extends Controller
         'created_at' => $confession->created_at,
       ],
     ], 201);
+  }
+
+  /**
+   * Email every admin/staff member about the new confession. A mail failure
+   * must never fail the user's submission - it is already saved in /admin/confessions.
+   */
+  private function notifyAdmins(Confession $confession): void
+  {
+    $emails = AuthAccount::staff()
+      ->whereNotNull('email')
+      ->pluck('email')
+      ->filter()
+      ->unique();
+
+    foreach ($emails as $email) {
+      try {
+        Mail::to($email)->queue(new ConfessionReceivedMail($confession));
+      } catch (\Throwable $e) {
+        Log::error('Failed to email admin about new confession', [
+          'confession_id' => $confession->id,
+          'error' => $e->getMessage(),
+        ]);
+      }
+    }
   }
 
   // --- Admin ---
