@@ -35,15 +35,23 @@ class OtaController extends Controller
     $rawChannel = $this->sanitizeChannel((string) ($request->header('expo-channel-name') ?: $request->query('channel') ?: 'production'));
     $currentUpdateId = (string) ($request->header('expo-current-update-id') ?: $request->query('current_update_id') ?: '');
 
-    // Allow individual users to request a rollback to embedded.
+    // Allow individual users to request a rollback to embedded, or force-reupdate after a rollback.
     // expo-updates only permits runtime overrides for header keys declared in build-time
     // updates.requestHeaders (only `expo-channel-name` on shipped binaries), so clients
-    // signal rollback via `<channel>-rollback` (or `rollback`) in `expo-channel-name`.
+    // signal rollback via `<channel>-rollback` (or `rollback`) and re-update via
+    // `<channel>-reupdate` in `expo-channel-name`.
     // Keep accepting legacy `x-ota-user-rollback: 1` as well.
     $channelRollback = ($rawChannel === 'rollback' || str_ends_with($rawChannel, '-rollback'));
+    $channelReupdate = (!$channelRollback && str_ends_with($rawChannel, '-reupdate'));
     $channel = $rawChannel;
     if ($channelRollback) {
       $stripped = $rawChannel === 'rollback' ? '' : substr($rawChannel, 0, -strlen('-rollback'));
+      if (str_ends_with($stripped, '-reupdate')) {
+        $stripped = substr($stripped, 0, -strlen('-reupdate'));
+      }
+      $channel = $this->sanitizeChannel($stripped !== '' ? $stripped : 'production');
+    } elseif ($channelReupdate) {
+      $stripped = substr($rawChannel, 0, -strlen('-reupdate'));
       $channel = $this->sanitizeChannel($stripped !== '' ? $stripped : 'production');
     }
     $userRollback = $channelRollback || $request->header('x-ota-user-rollback') === '1';
@@ -111,7 +119,11 @@ class OtaController extends Controller
     }
 
     // Ensure createdAt strictly adheres to ISO-8601 with milliseconds and UTC "Z" (required by RCTConvert NSDate:)
-    if (isset($manifest['createdAt'])) {
+    // When re-updating after a user rollback, bump createdAt to now('UTC') so it is strictly newer
+    // than the commitTime stored on the embedded update by the previous rollBackToEmbedded directive.
+    if ($channelReupdate) {
+      $manifest['createdAt'] = now('UTC')->format('Y-m-d\TH:i:s.v\Z');
+    } elseif (isset($manifest['createdAt'])) {
       $manifest['createdAt'] = \Illuminate\Support\Carbon::parse($manifest['createdAt'])->utc()->format('Y-m-d\TH:i:s.v\Z');
     }
 
