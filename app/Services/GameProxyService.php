@@ -357,9 +357,23 @@ JS;
         return $url;
     }
 
+    /**
+     * Games that cannot run through the proxy and keep their own address:
+     * thug-racer is a GWT build that scripts into a child frame, which a
+     * sandbox without same-origin never allows.
+     */
+    public const UNSUPPORTED_SLUGS = ['thug-racer'];
+
+    /**
+     * Only Famobi's games go through the proxy (they carry the ads). Others,
+     * like the self-hosted Minecraft launcher, link across their own host and
+     * keep their own address.
+     */
     public function supports(Game $game): bool
     {
-        return $this->gameBase($game) !== null;
+        return $this->gameBase($game) !== null
+            && $this->famobiIds($game) !== null
+            && ! in_array($game->slug, self::UNSUPPORTED_SLUGS, true);
     }
 
     // ----- fetching --------------------------------------------------------
