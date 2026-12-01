@@ -118,6 +118,50 @@ class GameProxyController extends Controller
     );
   }
 
+  /** GET game.chuyenbienhoa.com/{slug}/__cyo/famobi-api.js: Famobi's API for this game, ads off. */
+  public function famobiApi(string $slug)
+  {
+    $game = $this->game($slug);
+    $script = $this->proxy->famobiApiScript($game);
+    if ($script === null) {
+      abort(404);
+    }
+
+    return response($script, 200, [
+      'Content-Type' => 'application/javascript; charset=UTF-8',
+      'Access-Control-Allow-Origin' => '*',
+      'Cache-Control' => 'public, max-age=3600',
+    ]);
+  }
+
+  /** GET game.chuyenbienhoa.com/html5games/gameapi/v1.js: see GameProxyService::famobiLoaderScript(). */
+  public function famobiLoader()
+  {
+    return response($this->proxy->famobiLoaderScript(), 200, [
+      'Content-Type' => 'application/javascript; charset=UTF-8',
+      'Access-Control-Allow-Origin' => '*',
+      'Cache-Control' => 'public, max-age=3600',
+    ]);
+  }
+
+  /**
+   * GET game.chuyenbienhoa.com/html5games/{path}: Famobi's shared files that
+   * pages ask for from the site root (branding, preload images...).
+   */
+  public function famobiShared(Request $request, string $path)
+  {
+    if (str_contains($path, '..') || ! preg_match('#^[A-Za-z0-9._/-]+$#', $path)) {
+      abort(404);
+    }
+    $query = $request->getQueryString();
+    $file = $this->proxy->fetch('https://games.cdn.famobi.com/html5games/'.$path.($query ? '?'.$query : ''));
+    if (! $file || $file['status'] !== 200) {
+      return response('', $file['status'] ?? 502, $this->cors());
+    }
+
+    return $this->asset($request, $file);
+  }
+
   // ---------------------------------------------------------------------
 
   private function game(string $slug): Game
@@ -152,6 +196,7 @@ class GameProxyController extends Controller
     $config = [
       'slug' => $game->slug,
       'famobi' => str_contains((string) $game->iframe_url, 'famobi.com'),
+      'famobiReal' => $this->proxy->famobiApiScript($game) !== null,
       'saveUrl' => $ticket ? $base.'save?t='.$ticket : null,
       'stateUrl' => $ticket ? $base.'state?t='.$ticket : null,
     ];

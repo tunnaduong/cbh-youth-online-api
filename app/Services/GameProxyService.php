@@ -143,7 +143,131 @@ class GameProxyService
 
     public function pageUrl(Game $game, ?string $ticket = null): string
     {
-        return 'https://'.self::host().'/'.$game->slug.'/'.($ticket ? '?t='.$ticket : '');
+        // The game's own query (fg_uid, fg_pid... for Famobi) stays on the page
+        // address: Famobi's API reads it from location.search.
+        parse_str((string) parse_url((string) $game->iframe_url, PHP_URL_QUERY), $query);
+        unset($query['original_ref'], $query['t']);
+        if ($ticket) {
+            $query['t'] = $ticket;
+        }
+
+        return 'https://'.self::host().'/'.$game->slug.'/'.($query ? '?'.http_build_query($query) : '');
+    }
+
+    // ----- Famobi's own API, with ads and tracking switched off -------------
+
+    /** fg_uid / fg_pid of a Famobi game, or null. */
+    public function famobiIds(Game $game): ?array
+    {
+        if (! str_contains((string) parse_url((string) $game->iframe_url, PHP_URL_HOST), 'famobi.com')) {
+            return null;
+        }
+        parse_str((string) parse_url((string) $game->iframe_url, PHP_URL_QUERY), $q);
+        $uid = $q['fg_uid'] ?? '';
+        $pid = $q['fg_pid'] ?? '';
+        if (! preg_match('/^[a-f0-9-]{36}$/', $uid) || ! preg_match('/^[a-f0-9-]{36}$/', $pid)) {
+            return null;
+        }
+
+        return ['uid' => $uid, 'pid' => $pid];
+    }
+
+    /**
+     * The game's Famobi API script (the fg_api config + loader of the core
+     * gameapi.js) as Famobi serves it inside its own wrapper, with ads,
+     * tracking, Google Tag Manager and the expiry redirect taken out.
+     * Null when Famobi does not hand it out (the page then uses the stand-in).
+     */
+    public function famobiApiScript(Game $game): ?string
+    {
+        $ids = $this->famobiIds($game);
+        if (! $ids) {
+            return null;
+        }
+
+        $cacheKey = 'game_proxy:famobi_api:v1:'.$game->id;
+        $cached = Cache::get($cacheKey);
+        if (is_string($cached)) {
+            return $cached !== '' ? $cached : null;
+        }
+
+        $script = null;
+        try {
+            $ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+            // The wrapper hands out the game address with a fresh fg_beat; the
+            // API only answers with the real script for such an address.
+            $location = $game->iframe_url;
+            $wrapper = Http::timeout(15)->withHeaders(['User-Agent' => $ua])->get("https://play.famobi.com/html5game/{$ids['uid']}/A1000-10B");
+            if ($wrapper->ok() && preg_match('/redirectUrl\s*=\s*"([^"]+)"/', $wrapper->body(), $m)) {
+                $decoded = json_decode('"'.$m[1].'"');
+                if (is_string($decoded) && str_starts_with($decoded, 'https://games.cdn.famobi.com/')) {
+                    $location = $decoded;
+                }
+            }
+
+            $api = Http::timeout(15)
+                ->withHeaders(['User-Agent' => $ua, 'Referer' => $location, 'Accept' => '*/*'])
+                ->get("https://api.famobi.com/gameapi/script/{$ids['uid']}/{$ids['pid']}", ['_location' => $location]);
+            if ($api->ok() && str_contains($api->body(), 'new fg_api(')) {
+                $script = $this->sanitizeFamobiApi($api->body());
+            }
+        } catch (\Throwable $e) {
+            report($e);
+        }
+
+        // A miss is remembered briefly so a Famobi outage does not slow every page.
+        Cache::put($cacheKey, $script ?? '', $script ? 6 * 3600 : 300);
+
+        return $script;
+    }
+
+    public function sanitizeFamobiApi(string $js): string
+    {
+        // Everything after the core loader: the expiry redirect to
+        // play.famobi.com and the Google Tag Manager loader.
+        $cut = strpos($js, 'window.famobi_ts');
+        if ($cut !== false) {
+            $js = substr($js, 0, $cut);
+        }
+        $js = preg_replace('#\(function\s*\(document,\s*url,\s*newJS[\s\S]*?googletagmanager[\s\S]*$#', '', $js);
+
+        // Ads off in the config the API is created with.
+        $js = str_replace('"ads":{', '"ads":{"off":true,', $js);
+
+        return strtr($js, [
+            '"ads":1' => '"ads":0',
+            '"rewarded":1' => '"rewarded":0',
+            '"tracking":1' => '"tracking":0',
+            '"googleanalytics":true' => '"googleanalytics":false',
+            '"gameanalytics":true' => '"gameanalytics":false',
+            '"show_initial":true' => '"show_initial":false',
+            '"show_video":true' => '"show_video":false',
+            '"show_banner":true' => '"show_banner":false',
+            '"show_interstitial":true' => '"show_interstitial":false',
+            '"dfp_available":true' => '"dfp_available":false',
+            '"provider":"dfp"' => '"provider":"none"',
+        ]);
+    }
+
+    /**
+     * Answers the root path /html5games/gameapi/v1.js on the game host, which
+     * every Famobi page asks for (its bootstrap, or GameInterface): loads the
+     * page's game API from /{slug}/__cyo/famobi-api.js instead of Famobi's
+     * redirect to the ad wrapper.
+     */
+    public function famobiLoaderScript(): string
+    {
+        return <<<'JS'
+(function (d) {
+  if (typeof fg_api == "function" && typeof famobi != "undefined" && famobi instanceof fg_api) return;
+  var m = d.location.pathname.match(/^\/([a-z0-9-]+)\//);
+  if (!m) return;
+  var s = d.createElement('script');
+  var first = d.getElementsByTagName('script')[0];
+  s.src = '/' + m[1] + '/__cyo/famobi-api.js';
+  if (first && first.parentNode) first.parentNode.insertBefore(s, first); else d.head.appendChild(s);
+})(document);
+JS;
     }
 
     // ----- tickets ---------------------------------------------------------
@@ -406,11 +530,13 @@ class GameProxyService
             $html = '<script>'.$setup.'</script>'.$html;
         }
 
-        // 2. The bootstrap is an IIFE that injects gameapi/v1.js and then the
-        //    wrapper redirect. Replace it with the loader of the game's scripts
-        //    (window.famobi_gameJS, defined just above it, stays). Callbacks, not
-        //    replacement strings: preg_replace would read "$1" in the code.
-        $html = preg_replace_callback(
+        // 2. With Famobi's real API (famobiReal), the page's bootstrap stays: it
+        //    asks this host for /html5games/gameapi/v1.js, which loads the API
+        //    with ads off. Without it, the bootstrap (an IIFE that injects
+        //    gameapi/v1.js) is replaced by a loader of the game's scripts and the
+        //    shim's stand-in answers. Callbacks, not replacement strings:
+        //    preg_replace would read "$1" in the code.
+        if (empty($config['famobiReal'])) $html = preg_replace_callback(
             '/\(function\s*\(\s*document\s*,\s*url\s*,\s*fgJS[\s\S]*?gameapi\/v1\.js[^;]*;/',
             fn () => "/* proxy: ads and API bootstrap removed */\n".$this->loaderShim(),
             $html,
@@ -441,7 +567,8 @@ class GameProxyService
     public function pageCsp(Game $game): string
     {
         $upstream = parse_url((string) $this->gameBase($game), PHP_URL_HOST);
-        $scriptHosts = array_map(fn ($h) => 'https://'.$h, array_filter([self::host(), $upstream, ...self::SCRIPT_CDNS]));
+        $famobi = $this->famobiIds($game) ? 'api.famobi.com' : null;
+        $scriptHosts = array_map(fn ($h) => 'https://'.$h, array_filter([self::host(), $upstream, $famobi, ...self::SCRIPT_CDNS]));
 
         return implode('; ', [
             self::SANDBOX,
@@ -664,6 +791,12 @@ class GameProxyService
     window.Worker = PatchedWorker;
   }
 
+  // No new tabs or windows from the game.
+  window.open = function () { return null; };
+
+  // Famobi's real API is loaded by the page (ads off): nothing to stand in for.
+  if (C.famobiReal) return;
+
   // ---- Famobi API stand-in -------------------------------------------------
   // Games talk to window.famobi, which the Famobi wrapper and ad stack
   // provide. Calls that would show an ad answer "no ad" at once, handlers the
@@ -761,9 +894,6 @@ class GameProxyService
     var h = document.visibilityState === 'hidden' ? handlers.pauseGameplay : handlers.resumeGameplay;
     if (h) { try { h(); } catch (e) {} }
   });
-
-  // No new tabs or windows from the game.
-  window.open = function () { return null; };
 })();
 JS;
     }
