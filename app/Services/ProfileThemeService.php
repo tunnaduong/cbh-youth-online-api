@@ -568,10 +568,15 @@ class ProfileThemeService
     // picked no icon of their own) - also for members with no saved theme,
     // who get an object holding nothing else.
     $tierId = $user ? ($user->getMemberTier()['id'] ?? null) : null;
-    // Admins get a [QTV] badge after their name everywhere; the flag rides
-    // along with the theme so every place that shows a name already has it.
-    // Only sent when true, to keep the payload of everyone else unchanged.
-    $extra = $user && $user->role === 'admin' ? ['is_admin' => true] : [];
+    // Admins get a [QTV] badge and teachers a [GV] badge after their name
+    // everywhere; the flag rides along with the theme so every place that
+    // shows a name already has it. Only sent when true, to keep the payload
+    // of everyone else unchanged.
+    $extra = match ($user?->role) {
+      'admin' => ['is_admin' => true],
+      'teacher' => ['is_teacher' => true],
+      default => [],
+    };
     if ($theme === null) {
       return $tierId || $extra ? array_filter(['member_tier' => $tierId]) + $extra : null;
     }
