@@ -134,6 +134,21 @@ class GameProxyController extends Controller
     ]);
   }
 
+  /** GET game.chuyenbienhoa.com/__cyo/health: the save table is there and readable. */
+  public function health()
+  {
+    try {
+      GameProxyService::ensureTable();
+      $count = \App\Models\GamePlayerState::count();
+
+      return response()->json(['ok' => true, 'saves' => $count], 200, ['Cache-Control' => 'no-store']);
+    } catch (\Throwable $e) {
+      report($e);
+
+      return response()->json(['ok' => false], 500, ['Cache-Control' => 'no-store']);
+    }
+  }
+
   /** GET game.chuyenbienhoa.com/__cyo/idb.js: in-memory IndexedDB synced with the save (resources/game-proxy/idb.src.js). */
   public function idbScript()
   {
@@ -211,10 +226,18 @@ class GameProxyController extends Controller
       'stateUrl' => $ticket ? $base.'state?t='.$ticket : null,
     ];
     if ($claims) {
-      $state = $this->proxy->stateFor($game->id, $claims['user_id']);
-      $config['storage'] = (object) $state['storage'];
-      $config['cookies'] = (object) $state['cookies'];
-      $config['version'] = $state['version'];
+      try {
+        $state = $this->proxy->stateFor($game->id, $claims['user_id']);
+        $config['storage'] = (object) $state['storage'];
+        $config['cookies'] = (object) $state['cookies'];
+        $config['version'] = $state['version'];
+      } catch (\Throwable $e) {
+        // The save cannot be read (database trouble): the game still opens,
+        // without loading or saving progress, rather than failing.
+        report($e);
+        $config['saveUrl'] = null;
+        $config['stateUrl'] = null;
+      }
     }
 
     $html = $this->proxy->rewriteDocument($html, $game, $config);
