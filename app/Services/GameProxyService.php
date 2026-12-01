@@ -4,49 +4,147 @@ namespace App\Services;
 
 use App\Models\Game;
 use App\Models\GamePlayerState;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
-use Symfony\Component\HttpFoundation\Cookie;
+use Illuminate\Support\Facades\Schema;
 
 /**
- * Serves a game's files through the API instead of the game host.
+ * Serves games through our own host, game.chuyenbienhoa.com, instead of the
+ * game's host (Famobi's CDN):
  *
- * - Ads: the game's bootstrap (the Famobi API script that redirects the frame
- *   to the "Play" wrapper and loads the ad stack) is removed from the page.
- *   A small shim takes its place: it loads the game's own scripts, answers the
- *   game's API calls with "no ad", and keeps the frame from opening tabs.
- * - Cookies: cookies the game server sets are kept per player on the server
- *   (cyo_game_cookie_jars) and replayed on that player's requests, so the same
- *   player has the same cookies on every device.
- * - Only the game's own host and folder are ever fetched; redirects are not
- *   followed, so a game cannot send the proxy to another site.
+ *   https://game.chuyenbienhoa.com/{slug}/?t={ticket}   the game page
+ *   https://game.chuyenbienhoa.com/{slug}/{file}        the game's files (public, cached by Cloudflare)
+ *   POST .../{slug}/__cyo/save?t={ticket}               the player's save (localStorage + cookies)
+ *   GET  .../{slug}/__cyo/state?t={ticket}              the save's version (another device saved?)
  *
- * Player identity travels in the URL as a signed, time-limited ticket, because
- * the game runs in an iframe that cannot send a bearer token.
+ * - Ads: the Famobi bootstrap (api.famobi.com -> the play.famobi.com wrapper
+ *   with GPT/IMA/Prebid/GTM) is removed from the page and a shim takes its
+ *   place; scripts from other hosts are dropped and blocked by CSP.
+ * - Sync: the page runs sandboxed without same-origin (an opaque origin), so it
+ *   can never read the site's cookies (auth_token lives on .chuyenbienhoa.com).
+ *   The shim gives the game an in-memory localStorage and document.cookie,
+ *   seeded from the player's save on the server and posted back on change, so
+ *   the same progress is on every device signed in to the same account.
+ * - Only the game's own host and folder are fetched; redirects are not followed.
  */
 class GameProxyService
 {
-    public const TICKET_TTL_SECONDS = 6 * 3600;
+    public const DEFAULT_HOST = 'game.chuyenbienhoa.com';
 
-    private const MAX_CACHED_BODY_BYTES = 5_000_000;
+    public const TICKET_TTL_SECONDS = 12 * 3600;
 
-    private const CACHE_TTL_SECONDS = 86400;
+    private const MAX_CACHED_BODY_BYTES = 8_000_000;
 
-    private const MAX_COOKIES_PER_JAR = 50;
+    private const CACHE_TTL_SECONDS = 7 * 86400;
 
-    private const MAX_COOKIE_VALUE_BYTES = 4096;
+    public const MAX_STORAGE_KEYS = 1000;
 
-    public const MAX_STORAGE_KEYS = 300;
+    public const MAX_STORAGE_VALUE_BYTES = 524288;
 
-    public const MAX_STORAGE_VALUE_BYTES = 65536;
+    public const MAX_STORAGE_BYTES = 1048576;
 
-    public const MAX_STORAGE_BYTES = 524288;
+    public const MAX_COOKIES = 100;
 
-    // Sandbox without allow-same-origin: the game gets an opaque origin, so it
-    // cannot read this site's cookies or storage, and cannot navigate the top page.
-    public const SANDBOX_CSP = 'sandbox allow-scripts allow-pointer-lock';
+    public const MAX_COOKIE_VALUE_BYTES = 4096;
+
+    // Sandbox without allow-same-origin: the game gets an opaque origin.
+    public const SANDBOX = 'sandbox allow-scripts allow-pointer-lock allow-forms allow-modals allow-orientation-lock';
+
+    // Pages that may frame a game.
+    public const FRAME_ANCESTORS = "frame-ancestors https://chuyenbienhoa.com https://*.chuyenbienhoa.com http://localhost:* http://chuyenbienhoa.test http://*.chuyenbienhoa.test";
+
+    // Script hosts a game may use besides itself (libraries, not ads).
+    public const SCRIPT_CDNS = [
+        'cdnjs.cloudflare.com',
+        'cdn.jsdelivr.net',
+        'unpkg.com',
+        'code.jquery.com',
+        'ajax.googleapis.com',
+    ];
+
+    private const TYPES_BY_EXTENSION = [
+        'js' => 'application/javascript',
+        'mjs' => 'application/javascript',
+        'json' => 'application/json',
+        'wasm' => 'application/wasm',
+        'css' => 'text/css',
+        'html' => 'text/html; charset=UTF-8',
+        'png' => 'image/png',
+        'jpg' => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'webp' => 'image/webp',
+        'gif' => 'image/gif',
+        'svg' => 'image/svg+xml',
+        'mp3' => 'audio/mpeg',
+        'ogg' => 'audio/ogg',
+        'm4a' => 'audio/mp4',
+        'wav' => 'audio/wav',
+        'mp4' => 'video/mp4',
+        'webm' => 'video/webm',
+        'woff' => 'font/woff',
+        'woff2' => 'font/woff2',
+        'ttf' => 'font/ttf',
+        'otf' => 'font/otf',
+    ];
+
+    public static function host(): string
+    {
+        // A default here, not only in config: a cached config built before this
+        // key existed would otherwise read null.
+        return config('services.game_proxy.host') ?: self::DEFAULT_HOST;
+    }
+
+    // ----- table -----------------------------------------------------------
+
+    /**
+     * The save table, created here if `php artisan migrate` has not been run on
+     * this server yet (the migration does the same and skips an existing table).
+     */
+    public static function ensureTable(): void
+    {
+        static $checked = false;
+        if ($checked) {
+            return;
+        }
+
+        if (! Cache::get('game_proxy:table_ok')) {
+            if (! Schema::hasTable('cyo_game_player_states')) {
+                Schema::create('cyo_game_player_states', function (Blueprint $table) {
+                    self::defineTable($table);
+                });
+            }
+            Cache::forever('game_proxy:table_ok', true);
+        }
+
+        $checked = true;
+    }
+
+    public static function defineTable(Blueprint $table): void
+    {
+        $table->id();
+        $table->unsignedBigInteger('user_id');
+        $table->unsignedBigInteger('game_id');
+        // Encrypted JSON: the game's localStorage for this player (key => value).
+        $table->longText('storage');
+        // Encrypted JSON: the game's document.cookie jar (name => {v, e}).
+        $table->longText('cookies');
+        // Goes up on every save; a page compares it to know another device saved.
+        $table->unsignedInteger('version')->default(0);
+        $table->timestamps();
+
+        $table->unique(['user_id', 'game_id']);
+        $table->index('game_id');
+    }
+
+    // ----- addresses -------------------------------------------------------
+
+    public function pageUrl(Game $game, ?string $ticket = null): string
+    {
+        return 'https://'.self::host().'/'.$game->slug.'/'.($ticket ? '?t='.$ticket : '');
+    }
 
     // ----- tickets ---------------------------------------------------------
 
@@ -60,9 +158,9 @@ class GameProxyService
     }
 
     /** @return array{user_id: int, game_id: int}|null */
-    public function verifyTicket(string $token): ?array
+    public function verifyTicket(?string $token): ?array
     {
-        if (! preg_match('/^(\d+)\.(\d+)\.(\d+)\.([a-f0-9]{64})$/', $token, $m)) {
+        if (! is_string($token) || ! preg_match('/^(\d+)\.(\d+)\.(\d+)\.([a-f0-9]{64})$/', $token, $m)) {
             return null;
         }
 
@@ -83,8 +181,7 @@ class GameProxyService
     // ----- upstream addresses ----------------------------------------------
 
     /**
-     * The folder the game's files live in, from the stored iframe_url. The
-     * seeder (GameSeeder) is the only place a game's address is set.
+     * The folder the game's files live in, from the stored iframe_url.
      * Returns null when the address is not one the proxy can serve.
      */
     public function gameBase(Game $game): ?string
@@ -144,32 +241,25 @@ class GameProxyService
     // ----- fetching --------------------------------------------------------
 
     /**
-     * Fetch one upstream file for a player. Replays the player's cookies and
-     * stores any cookies the response sets. Returns null on failure.
+     * Fetch one upstream file. Public files are cached for every player.
      *
      * @return array{status: int, type: string, body: string}|null (null = network failure)
      */
-    public function fetch(Game $game, int $userId, string $url): ?array
+    public function fetch(string $url): ?array
     {
-        $host = parse_url($url, PHP_URL_HOST);
-        $cacheKey = 'game_proxy:'.sha1($url);
+        $cacheKey = 'game_proxy:v2:'.sha1($url);
 
-        // Public files (no Set-Cookie in the response) are shared by every player.
         $cached = Cache::get($cacheKey);
         if (is_array($cached)) {
             return $cached;
         }
 
-        $jar = GamePlayerState::where('user_id', $userId)->where('game_id', $game->id)->value('cookies') ?? [];
-        $cookieHeader = $this->cookieHeader($jar, (string) $host, (string) parse_url($url, PHP_URL_PATH), now()->getTimestamp());
-
         try {
-            $response = Http::timeout(25)
+            $response = Http::timeout(60)
                 ->withOptions(['allow_redirects' => false])
                 ->withHeaders([
-                    'User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+                    'User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
                     'Accept' => '*/*',
-                    ...($cookieHeader !== '' ? ['Cookie' => $cookieHeader] : []),
                 ])
                 ->get($url);
         } catch (\Throwable $e) {
@@ -178,299 +268,409 @@ class GameProxyService
             return null;
         }
 
-        $setCookies = $response->toPsrResponse()->getHeader('Set-Cookie');
-        if (! empty($setCookies)) {
-            $this->storeCookies($game->id, $userId, $setCookies, (string) $host);
-        }
-
         $status = $response->status();
         if ($status !== 200) {
-            // A missing file stays missing (the game handles it, as it did on the
-            // game host); anything else is a failure. Nothing is cached.
             return ['status' => $status, 'type' => '', 'body' => ''];
         }
 
         $body = $response->body();
-        $result = [
-            'status' => 200,
-            'type' => $response->header('Content-Type') ?: 'application/octet-stream',
-            'body' => $body,
-        ];
+        $type = (string) ($response->header('Content-Type') ?: '');
+        $ext = strtolower(pathinfo((string) parse_url($url, PHP_URL_PATH), PATHINFO_EXTENSION));
+        if (($type === '' || str_starts_with($type, 'application/octet-stream') || str_starts_with($type, 'binary/') || str_starts_with($type, 'text/plain')) && isset(self::TYPES_BY_EXTENSION[$ext])) {
+            $type = self::TYPES_BY_EXTENSION[$ext];
+        }
 
-        if (empty($setCookies) && strlen($body) <= self::MAX_CACHED_BODY_BYTES) {
+        $result = ['status' => 200, 'type' => $type ?: 'application/octet-stream', 'body' => $body];
+
+        if (strlen($body) <= self::MAX_CACHED_BODY_BYTES) {
             Cache::put($cacheKey, $result, self::CACHE_TTL_SECONDS);
         }
 
         return $result;
     }
 
-    // ----- localStorage ----------------------------------------------------
+    // ----- the player's save -----------------------------------------------
 
-    /** The player's saved localStorage for this game (key => value). */
-    public function storageFor(int $gameId, int $userId): array
+    /** @return array{storage: array, cookies: array, version: int} */
+    public function stateFor(int $gameId, int $userId): array
     {
-        $stored = GamePlayerState::where('user_id', $userId)->where('game_id', $gameId)->value('storage');
+        self::ensureTable();
+        $state = GamePlayerState::where('user_id', $userId)->where('game_id', $gameId)->first();
 
-        return is_array($stored) ? $stored : [];
+        return [
+            'storage' => is_array($state?->storage) ? $state->storage : [],
+            'cookies' => is_array($state?->cookies) ? $state->cookies : [],
+            'version' => (int) ($state?->version ?? 0),
+        ];
     }
 
-    /**
-     * Replace the player's saved localStorage. Returns false when the data is
-     * not a flat map of strings or is over the size limits; nothing is saved then.
-     */
-    public function saveStorage(int $gameId, int $userId, mixed $data): bool
+    public function versionFor(int $gameId, int $userId): int
+    {
+        self::ensureTable();
+
+        return (int) (GamePlayerState::where('user_id', $userId)->where('game_id', $gameId)->value('version') ?? 0);
+    }
+
+    /** A flat map of string => string within the limits, or null. */
+    public function cleanStorage(mixed $data): ?array
     {
         if (! is_array($data) || count($data) > self::MAX_STORAGE_KEYS) {
-            return false;
+            return null;
         }
 
         $clean = [];
         $total = 0;
         foreach ($data as $key => $value) {
-            if (! is_string($key) || ! is_string($value) || strlen($key) > 256 || strlen($value) > self::MAX_STORAGE_VALUE_BYTES) {
-                return false;
+            $key = (string) $key;
+            if (! is_string($value) || strlen($key) > 512 || strlen($value) > self::MAX_STORAGE_VALUE_BYTES) {
+                return null;
             }
             $total += strlen($key) + strlen($value);
             if ($total > self::MAX_STORAGE_BYTES) {
-                return false;
+                return null;
             }
             $clean[$key] = $value;
         }
 
-        DB::transaction(function () use ($gameId, $userId, $clean) {
+        return $clean;
+    }
+
+    /** name => {v: string, e: int|null (expiry, ms)} within the limits, or null. */
+    public function cleanCookies(mixed $data): ?array
+    {
+        if ($data === null) {
+            return [];
+        }
+        if (! is_array($data) || count($data) > self::MAX_COOKIES) {
+            return null;
+        }
+
+        $clean = [];
+        foreach ($data as $name => $cookie) {
+            $name = (string) $name;
+            if (strlen($name) > 256 || ! is_array($cookie) || ! is_string($cookie['v'] ?? null) || strlen($cookie['v']) > self::MAX_COOKIE_VALUE_BYTES) {
+                return null;
+            }
+            $expires = $cookie['e'] ?? null;
+            $clean[$name] = ['v' => $cookie['v'], 'e' => is_numeric($expires) ? (int) $expires : null];
+        }
+
+        return $clean;
+    }
+
+    /** Replace the player's save; returns the new version. */
+    public function saveState(int $gameId, int $userId, array $storage, array $cookies): int
+    {
+        self::ensureTable();
+
+        return DB::transaction(function () use ($gameId, $userId, $storage, $cookies) {
+            // Creating the row first keeps two first saves from racing on the insert.
             GamePlayerState::query()->insertOrIgnore([
                 'user_id' => $userId,
                 'game_id' => $gameId,
+                'storage' => Crypt::encryptString('[]'),
                 'cookies' => Crypt::encryptString('[]'),
-                'storage' => Crypt::encryptString('{}'),
+                'version' => 0,
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
 
             $state = GamePlayerState::where('user_id', $userId)->where('game_id', $gameId)->lockForUpdate()->firstOrFail();
-            $state->storage = $clean;
+            $state->storage = $storage;
+            $state->cookies = $cookies;
+            $state->version = (int) $state->version + 1;
             $state->save();
+
+            return $state->version;
         });
-
-        return true;
-    }
-
-    // ----- cookie jar ------------------------------------------------------
-
-    /** @param string[] $setCookieHeaders */
-    public function storeCookies(int $gameId, int $userId, array $setCookieHeaders, string $host): void
-    {
-        $incoming = [];
-        foreach ($setCookieHeaders as $header) {
-            try {
-                $cookie = Cookie::fromString($header);
-            } catch (\Throwable) {
-                continue;
-            }
-
-            $domain = ltrim((string) ($cookie->getDomain() ?: $host), '.');
-            $incoming[] = [
-                'name' => $cookie->getName(),
-                'value' => (string) $cookie->getValue(),
-                'domain' => $domain,
-                'path' => $cookie->getPath() ?: '/',
-                'expires' => $cookie->getExpiresTime() ?: null,
-                'secure' => $cookie->isSecure(),
-                'cleared' => $cookie->isCleared(),
-            ];
-        }
-
-        if ($incoming === []) {
-            return;
-        }
-
-        DB::transaction(function () use ($gameId, $userId, $incoming) {
-            // Creating the row first avoids two players' first requests racing on the insert.
-            GamePlayerState::query()->insertOrIgnore([
-                'user_id' => $userId,
-                'game_id' => $gameId,
-                'cookies' => Crypt::encryptString('[]'),
-                'storage' => Crypt::encryptString('{}'),
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-
-            $jar = GamePlayerState::where('user_id', $userId)->where('game_id', $gameId)->lockForUpdate()->firstOrFail();
-            $byKey = [];
-            foreach ($jar->cookies ?? [] as $existing) {
-                $byKey[$this->cookieKey($existing)] = $existing;
-            }
-
-            foreach ($incoming as $cookie) {
-                $key = $this->cookieKey($cookie);
-                if ($cookie['cleared'] || ($cookie['expires'] !== null && $cookie['expires'] <= now()->getTimestamp())) {
-                    unset($byKey[$key]);
-
-                    continue;
-                }
-                if (strlen($cookie['value']) > self::MAX_COOKIE_VALUE_BYTES) {
-                    continue;
-                }
-                unset($cookie['cleared']);
-                $byKey[$key] = $cookie;
-            }
-
-            $jar->cookies = array_slice(array_values($byKey), -self::MAX_COOKIES_PER_JAR);
-            $jar->save();
-        });
-    }
-
-    private function cookieKey(array $cookie): string
-    {
-        return $cookie['name'].'|'.$cookie['domain'].'|'.$cookie['path'];
-    }
-
-    /** The Cookie header for one upstream request, from the stored jar. */
-    public function cookieHeader(array $jar, string $host, string $path, int $now): string
-    {
-        $pairs = [];
-        foreach ($jar as $cookie) {
-            if (($cookie['expires'] ?? null) !== null && $cookie['expires'] <= $now) {
-                continue;
-            }
-            $domain = $cookie['domain'];
-            if ($host !== $domain && ! str_ends_with($host, '.'.$domain)) {
-                continue;
-            }
-            if (! str_starts_with($path ?: '/', $cookie['path'] ?: '/')) {
-                continue;
-            }
-            $pairs[] = $cookie['name'].'='.$cookie['value'];
-        }
-
-        return implode('; ', $pairs);
     }
 
     // ----- the page --------------------------------------------------------
 
     /**
      * Make the game's page run through the proxy: remove the Famobi bootstrap
-     * (ads), set the base so relative files come through the proxy, and put the
-     * shim where the bootstrap was.
+     * (ads) and scripts from other hosts, and put the shim first.
+     *
+     * @param  array  $config  window.__CYO__ for the shim
      */
-    public function rewriteDocument(string $html, string $proxyBase, Game $game, array $storage = []): string
+    public function rewriteDocument(string $html, Game $game, array $config): string
     {
         $base = $this->gameBase($game);
-        // The player's saved localStorage, read by the shim before the game starts.
-        $json = json_encode($storage, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES) ?: '{}';
-        // Plain JavaScript: the bootstrap it replaces sits inside a <script> block,
-        // so the shim cannot carry its own tags there.
-        $shim = 'window.__CYO_GAME_STORAGE__ = '.$json.";\n".$this->shim();
+        $json = json_encode($config, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE) ?: '{}';
+        $setup = 'window.__CYO__ = '.$json.";\n".$this->setupShim();
 
-        // The bootstrap is an IIFE that injects gameapi/v1.js and then the wrapper
-        // redirect. Replace it in place; window.famobi_gameJS (the game's script
-        // list) stays where it is, and the shim reads it.
-        // Callbacks, not replacement strings: the shim carries the player's saved
-        // values, and preg_replace would read "$1" or "\\" in them as syntax.
-        $replaced = preg_replace_callback(
-            '/\(function\s*\(\s*document\s*,\s*url\s*,\s*fgJS[\s\S]*?gameapi\/v1\.js[^;]*;/',
-            fn () => "/* proxy: ads and API bootstrap removed */\n".$shim,
-            $html,
-            1,
-            $count
-        );
-
+        // 1. Storage, cookies and the Famobi stand-in go first in <head>, before
+        //    any of the game's scripts can run.
+        $html = preg_replace_callback('/<head([^>]*)>/i', fn ($m) => "<head{$m[1]}>\n<script>".$setup.'</script>', $html, 1, $count);
         if ($count === 0) {
-            $replaced = preg_replace_callback('/<head([^>]*)>/i', fn ($m) => "<head{$m[1]}>\n<script>".$shim.'</script>', $html, 1);
+            $html = '<script>'.$setup.'</script>'.$html;
         }
 
-        // Drop every script that loads from another host (ad and analytics tags),
-        // including the Famobi bootstrap if it appears in another form.
-        $gameHost = parse_url($base, PHP_URL_HOST);
-        $replaced = preg_replace_callback(
+        // 2. The bootstrap is an IIFE that injects gameapi/v1.js and then the
+        //    wrapper redirect. Replace it with the loader of the game's scripts
+        //    (window.famobi_gameJS, defined just above it, stays). Callbacks, not
+        //    replacement strings: preg_replace would read "$1" in the code.
+        $html = preg_replace_callback(
+            '/\(function\s*\(\s*document\s*,\s*url\s*,\s*fgJS[\s\S]*?gameapi\/v1\.js[^;]*;/',
+            fn () => "/* proxy: ads and API bootstrap removed */\n".$this->loaderShim(),
+            $html,
+            1
+        );
+
+        // 3. Drop every script that loads from another host (ad and analytics
+        //    tags), except a few library CDNs.
+        $gameHost = parse_url((string) $base, PHP_URL_HOST);
+        $html = preg_replace_callback(
             '/<script\b[^>]*\bsrc\s*=\s*["\']([^"\']+)["\'][^>]*>\s*<\/script>/i',
             function ($m) use ($gameHost) {
                 $src = html_entity_decode($m[1]);
                 $host = parse_url($src, PHP_URL_HOST);
+                if (str_starts_with($src, '//')) {
+                    $host = parse_url('https:'.$src, PHP_URL_HOST);
+                }
 
-                return ($host === null || $host === $gameHost) ? $m[0] : '';
+                return ($host === null || $host === $gameHost || in_array($host, self::SCRIPT_CDNS, true)) ? $m[0] : '';
             },
-            $replaced
+            $html
         );
 
-        $baseTag = '<base href="'.e($proxyBase).'">';
-        $replaced = preg_replace_callback('/<head([^>]*)>/i', fn ($m) => "<head{$m[1]}>\n".$baseTag, $replaced, 1);
-
-        return $replaced;
+        return $html;
     }
 
-    /** Browser-side shim. The game's script list comes from window.famobi_gameJS. */
-    private function shim(): string
+    /** Content-Security-Policy for a game page. */
+    public function pageCsp(Game $game): string
+    {
+        $upstream = parse_url((string) $this->gameBase($game), PHP_URL_HOST);
+        $scriptHosts = array_map(fn ($h) => 'https://'.$h, array_filter([self::host(), $upstream, ...self::SCRIPT_CDNS]));
+
+        return implode('; ', [
+            self::SANDBOX,
+            self::FRAME_ANCESTORS,
+            // Ad SDKs a game injects at run time (IMA, GPT, GTM...) do not load.
+            "script-src 'unsafe-inline' 'unsafe-eval' blob: data: ".implode(' ', $scriptHosts),
+            "frame-src blob: data:",
+        ]);
+    }
+
+    /**
+     * Runs first on the page: localStorage, sessionStorage and document.cookie
+     * (the opaque origin has none), the save, and the Famobi stand-in.
+     */
+    private function setupShim(): string
     {
         return <<<'JS'
 (function () {
-  // Setting document.domain throws in a sandboxed frame, and some games do it at
-  // start-up. There is nothing for it to relax here, so the assignment is ignored.
-  try {
-    Object.defineProperty(document, 'domain', { configurable: true, get: function () { return ''; }, set: function () {} });
-  } catch (e) {}
+  var C = window.__CYO__ || {};
+  var parentWin = window.parent && window.parent !== window ? window.parent : null;
 
-  // ---- storage ------------------------------------------------------------
-  // The sandboxed frame has no real storage. localStorage is kept in memory,
-  // seeded with the player's saved values, and changes are posted back to the
-  // proxy, so the same progress is there on every device.
-  var local = new Map(Object.entries(window.__CYO_GAME_STORAGE__ || {}));
-  var saveUrl = new URL('_save', document.baseURI).href;
+  // Setting document.domain throws in a sandboxed frame; some games do it.
+  try { Object.defineProperty(document, 'domain', { configurable: true, get: function () { return location.hostname; }, set: function () {} }); } catch (e) {}
+
+  // ---- the player's save ----------------------------------------------------
+  var initialStorage = C.storage || {};
+  var initialCookies = C.cookies || {};
+  if (!C.saveUrl) {
+    // A guest: the page that frames the game keeps the save in its own
+    // storage and passes it in the address (#cyo=...).
+    try {
+      var h = location.hash.match(/[#&]cyo=([^&]*)/);
+      if (h) {
+        var g = JSON.parse(decodeURIComponent(h[1]));
+        initialStorage = g.storage || {};
+        initialCookies = g.cookies || {};
+      }
+      if (h) history.replaceState(null, '', location.pathname + location.search);
+    } catch (e) {}
+  }
+
+  var version = C.version || 0;
+  var local = new Map();
+  Object.keys(initialStorage).forEach(function (k) { local.set(k, String(initialStorage[k])); });
+  var jar = {};
+  Object.keys(initialCookies).forEach(function (k) { var c = initialCookies[k]; if (c && typeof c.v === 'string') jar[k] = { v: c.v, e: c.e || null }; });
+
   var dirty = false;
   var timer = null;
-  function flush() {
+  var saving = false;
+
+  function snapshot() {
+    var now = Date.now();
+    var cookies = {};
+    Object.keys(jar).forEach(function (k) { if (!jar[k].e || jar[k].e > now) cookies[k] = jar[k]; });
+    return { storage: Object.fromEntries(local), cookies: cookies, base: version };
+  }
+
+  function tellParent(data) {
+    if (!parentWin) return;
+    try { parentWin.postMessage({ type: 'cyo-game-save', slug: C.slug, storage: data.storage, cookies: data.cookies }, '*'); } catch (e) {}
+  }
+
+  function flush(leaving) {
     if (!dirty) return;
     dirty = false;
+    clearTimeout(timer);
+    var data = snapshot();
+    tellParent(data);
+    if (!C.saveUrl) return;
+    var body = JSON.stringify(data);
+    if (leaving && navigator.sendBeacon && body.length < 60000) {
+      try { if (navigator.sendBeacon(C.saveUrl, new Blob([body], { type: 'text/plain' }))) return; } catch (e) {}
+    }
+    saving = true;
     try {
-      fetch(saveUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
-        body: JSON.stringify(Object.fromEntries(local)),
-        keepalive: true,
-        mode: 'no-cors'
-      }).catch(function () {});
-    } catch (e) {}
+      fetch(C.saveUrl, { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: body, keepalive: !!leaving && body.length < 60000 })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (j) { saving = false; if (j && j.version) version = j.version; })
+        .catch(function () { saving = false; dirty = true; schedule(5000); });
+    } catch (e) { saving = false; }
+  }
+  function schedule(ms) {
+    clearTimeout(timer);
+    timer = setTimeout(function () { flush(false); }, ms);
   }
   function changed() {
     dirty = true;
-    clearTimeout(timer);
-    timer = setTimeout(flush, 800);
+    schedule(1000);
   }
-  window.addEventListener('pagehide', flush);
+  window.addEventListener('pagehide', function () { flush(true); });
   document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'hidden') flush();
+    if (document.visibilityState === 'hidden') { flush(true); return; }
+    // Back to this tab: if another device saved since this page loaded, load
+    // that save (the page reloads with it) instead of overwriting it later.
+    if (!C.stateUrl || dirty || saving) return;
+    fetch(C.stateUrl).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      if (j && j.version > version && !dirty) location.reload();
+    }).catch(function () {});
   });
-  try { void window.localStorage.length; } catch (e) {
-    Object.defineProperty(window, 'localStorage', { configurable: true, value: {
-      getItem: function (k) { return local.has(String(k)) ? local.get(String(k)) : null; },
-      setItem: function (k, v) { local.set(String(k), String(v)); changed(); },
-      removeItem: function (k) { local.delete(String(k)); changed(); },
-      clear: function () { local.clear(); changed(); },
-      key: function (i) { return Array.from(local.keys())[i] ?? null; },
-      get length() { return local.size; }
-    } });
+
+  // ---- localStorage / sessionStorage ------------------------------------------
+  function makeStorage(map, onChange) {
+    var api = {
+      getItem: function (k) { k = String(k); return map.has(k) ? map.get(k) : null; },
+      setItem: function (k, v) { k = String(k); v = String(v); if (map.get(k) !== v) { map.set(k, v); onChange(); } },
+      removeItem: function (k) { k = String(k); if (map.has(k)) { map.delete(k); onChange(); } },
+      clear: function () { if (map.size) { map.clear(); onChange(); } },
+      key: function (i) { var keys = Array.from(map.keys()); return i >= 0 && i < keys.length ? keys[i] : null; }
+    };
+    Object.defineProperty(api, 'length', { configurable: true, enumerable: false, get: function () { return map.size; } });
+    return new Proxy(api, {
+      get: function (t, k) {
+        if (k in t) return t[k];
+        if (typeof k === 'string' && map.has(k)) return map.get(k);
+        if (k === Symbol.toStringTag) return 'Storage';
+        return undefined;
+      },
+      set: function (t, k, v) { if (typeof k !== 'string' || k in t) return true; api.setItem(k, v); return true; },
+      deleteProperty: function (t, k) { if (typeof k === 'string') api.removeItem(k); return true; },
+      has: function (t, k) { return (k in t) || map.has(k); },
+      ownKeys: function () { return Array.from(map.keys()); },
+      getOwnPropertyDescriptor: function (t, k) {
+        if (typeof k === 'string' && map.has(k)) return { value: map.get(k), writable: true, enumerable: true, configurable: true };
+        return undefined;
+      }
+    });
   }
-  try { void window.sessionStorage.length; } catch (e) {
-    var session = new Map();
-    Object.defineProperty(window, 'sessionStorage', { configurable: true, value: {
-      getItem: function (k) { return session.has(String(k)) ? session.get(String(k)) : null; },
-      setItem: function (k, v) { session.set(String(k), String(v)); },
-      removeItem: function (k) { session.delete(String(k)); },
-      clear: function () { session.clear(); },
-      key: function (i) { return Array.from(session.keys())[i] ?? null; },
-      get length() { return session.size; }
-    } });
+  var localStore = makeStorage(local, changed);
+  var sessionStore = makeStorage(new Map(), function () {});
+  try { Object.defineProperty(window, 'localStorage', { configurable: true, get: function () { return localStore; } }); } catch (e) {}
+  try { Object.defineProperty(window, 'sessionStorage', { configurable: true, get: function () { return sessionStore; } }); } catch (e) {}
+  // No IndexedDB / Cache Storage in an opaque origin: hide them so libraries
+  // (localforage, Construct, Unity) fall back to localStorage, which is synced.
+  try { Object.defineProperty(window, 'indexedDB', { configurable: true, value: undefined }); } catch (e) {}
+  try { void window.caches; } catch (e) { try { Object.defineProperty(window, 'caches', { configurable: true, value: undefined }); } catch (e2) {} }
+
+  // ---- document.cookie ----------------------------------------------------------
+  try {
+    Object.defineProperty(document, 'cookie', {
+      configurable: true,
+      get: function () {
+        var now = Date.now();
+        return Object.keys(jar).filter(function (k) { return !jar[k].e || jar[k].e > now; }).map(function (k) { return k ? k + '=' + jar[k].v : jar[k].v; }).join('; ');
+      },
+      set: function (str) {
+        var parts = String(str).split(';');
+        var first = parts.shift();
+        var eq = first.indexOf('=');
+        var name = (eq === -1 ? '' : first.slice(0, eq)).trim();
+        var value = (eq === -1 ? first : first.slice(eq + 1)).trim();
+        var expires = null;
+        parts.forEach(function (p) {
+          var i = p.indexOf('=');
+          var key = (i === -1 ? p : p.slice(0, i)).trim().toLowerCase();
+          var val = i === -1 ? '' : p.slice(i + 1).trim();
+          if (key === 'max-age') { var s = parseInt(val, 10); if (!isNaN(s)) expires = Date.now() + s * 1000; }
+          else if (key === 'expires' && expires === null) { var t = Date.parse(val); if (!isNaN(t)) expires = t; }
+        });
+        if (expires !== null && expires <= Date.now()) { if (jar[name]) { delete jar[name]; changed(); } return; }
+        jar[name] = { v: value, e: expires };
+        changed();
+      }
+    });
+  } catch (e) {}
+
+  // ---- requests from the opaque origin --------------------------------------
+  // The game's files answer with Access-Control-Allow-Origin: *, which does not
+  // allow credentials, and there are none to send here anyway.
+  try {
+    var xhrCreds = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, 'withCredentials');
+    if (xhrCreds && xhrCreds.set) {
+      Object.defineProperty(XMLHttpRequest.prototype, 'withCredentials', { configurable: true, get: function () { return false; }, set: function () {} });
+    }
+  } catch (e) {}
+  var nativeFetch = window.fetch;
+  if (nativeFetch) {
+    window.fetch = function (input, init) {
+      if (init && init.credentials === 'include') { init = Object.assign({}, init, { credentials: 'same-origin' }); }
+      return nativeFetch.call(window, input, init);
+    };
+  }
+
+  // The game's own images count as cross-origin here, and WebGL refuses them
+  // as textures unless they were loaded with CORS.
+  var srcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+  if (srcDesc && srcDesc.set) {
+    Object.defineProperty(HTMLImageElement.prototype, 'src', {
+      configurable: true,
+      enumerable: srcDesc.enumerable,
+      get: srcDesc.get,
+      set: function (v) {
+        try { if (!this.crossOrigin && !/^(data|blob):/.test(String(v))) this.crossOrigin = 'anonymous'; } catch (e) {}
+        srcDesc.set.call(this, v);
+      }
+    });
+  }
+
+  // new Worker('file.js') needs a same-origin script, which an opaque origin
+  // never has. Start it from a blob that loads the file, with relative
+  // addresses inside the worker resolved against the file's real address.
+  var NativeWorker = window.Worker;
+  if (NativeWorker) {
+    var PatchedWorker = function (url, opts) {
+      var abs;
+      try { abs = new URL(String(url), document.baseURI).href; } catch (e) { return new NativeWorker(url, opts); }
+      if (/^(blob|data):/.test(abs)) return new NativeWorker(url, opts);
+      var b = JSON.stringify(abs);
+      var prelude = 'var __cyoBase=' + b + ';' +
+        'var __cyoAbs=function(u){try{return new URL(String(u),__cyoBase).href}catch(e){return u}};' +
+        'if(self.importScripts){var __cyoIS=self.importScripts;self.importScripts=function(){return __cyoIS.apply(self,Array.prototype.map.call(arguments,__cyoAbs))}}' +
+        'if(self.fetch){var __cyoF=self.fetch;self.fetch=function(i,o){if(typeof i==="string"||i instanceof URL)i=__cyoAbs(i);return __cyoF.call(self,i,o)}}' +
+        'if(self.XMLHttpRequest){var __cyoO=XMLHttpRequest.prototype.open;XMLHttpRequest.prototype.open=function(m,u){arguments[1]=__cyoAbs(u);return __cyoO.apply(this,arguments)}}';
+      var isModule = opts && opts.type === 'module';
+      var src = prelude + (isModule ? 'import ' + b + ';' : 'importScripts(' + b + ');');
+      var blobUrl = URL.createObjectURL(new Blob([src], { type: 'application/javascript' }));
+      return new NativeWorker(blobUrl, opts);
+    };
+    PatchedWorker.prototype = NativeWorker.prototype;
+    window.Worker = PatchedWorker;
   }
 
   // ---- Famobi API stand-in -------------------------------------------------
   // Games talk to window.famobi, which the Famobi wrapper and ad stack
-  // provide. This page has neither: calls that would show an ad answer "no ad"
-  // at once, handlers the game registers are kept, and the start is sent when
-  // the game says it is ready (what the wrapper's Play step does).
+  // provide. Calls that would show an ad answer "no ad" at once, handlers the
+  // game registers are kept, and the start is sent when the game is ready.
   var handlers = {};
   var playerIsReady = false;
   var started = false;
-
   function startIfReady() {
     if (started || !playerIsReady || !handlers.startGame) return;
     started = true;
@@ -489,7 +689,6 @@ class GameProxyService
     return new Proxy(stub, {
       get: function (t, k) {
         if (k === Symbol.toPrimitive) return function () { return ''; };
-        // Called like a promise: resolve with nothing, so the game's .then() chains go on.
         if (k === 'then') return function (resolve) {
           if (typeof resolve === 'function') { try { resolve(undefined); } catch (e) {} }
           return unknown();
@@ -499,9 +698,7 @@ class GameProxyService
     });
   }
 
-  // Translations. The game asks famobi.__(key) for text; the text comes from the
-  // en-US strings file in the game's folder, flattened to dotted keys
-  // ("mainMenu.instructions"). Loaded once at start.
+  // famobi.__(key): text from the en-US strings file in the game's folder.
   var strings = {};
   function flatten(obj, prefix) {
     Object.keys(obj).forEach(function (k) {
@@ -510,16 +707,16 @@ class GameProxyService
       if (v && typeof v === 'object') flatten(v, key); else strings[key] = String(v);
     });
   }
-  fetch(new URL('localized/en-US/strings.json', document.baseURI).href)
-    .then(function (r) { return r.ok ? r.json() : {}; })
-    .then(function (j) { flatten(j['en-US'] || j, ''); })
-    .catch(function () {});
+  if (C.famobi) {
+    nativeFetch && nativeFetch.call(window, new URL('localized/en-US/strings.json', document.baseURI).href)
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (j) { flatten(j['en-US'] || j, ''); })
+      .catch(function () {});
+  }
 
+  function resolved(v) { return Promise.resolve(v); }
   var api = {
-    onRequest: function (name, fn) {
-      handlers[name] = fn;
-      if (name === 'startGame') startIfReady();
-    },
+    onRequest: function (name, fn) { handlers[name] = fn; if (name === 'startGame') startIfReady(); },
     playerReady: function () { playerIsReady = true; startIfReady(); },
     gameReady: function () {},
     setPreloadProgress: function () {},
@@ -527,22 +724,37 @@ class GameProxyService
     hasFeature: function () { return false; },
     getFeatureProperties: function () { return {}; },
     getVolume: function () { return 1; },
+    isMuted: function () { return false; },
+    getCurrentLanguage: function () { return 'en'; },
+    getBrandingButtonImage: function () { return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='; },
     moreGamesLink: function () { return ''; },
-    // The "More games" button is Famobi's promotion, so it becomes a transparent pixel.
     getMoreGamesButtonImage: function () { return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='; },
-    // Resource paths and translation keys: see strings above.
+    showAd: function () { var cb = null; for (var i = 0; i < arguments.length; i++) if (typeof arguments[i] === 'function') cb = arguments[i]; if (cb) setTimeout(function () { try { cb(false); } catch (e) {} }, 0); return resolved(false); },
+    showInterstitialAd: function () { return resolved(false); },
+    hasRewardedAd: function () { return false; },
+    isRewardedAdAvailable: function () { return false; },
+    rewardedAd: function (cb) { if (typeof cb === 'function') setTimeout(function () { try { cb({ rewardGranted: false }); } catch (e) {} }, 0); return resolved({ rewardGranted: false }); },
     __: function (text) {
       var s = String(text);
-      // A resource path (contains "/" or "text!") stays relative to the game's folder.
       if (s.indexOf('/') !== -1 || s.indexOf('text!') === 0) return s.replace(/localized\/$/, 'localized/en-US/');
       return Object.prototype.hasOwnProperty.call(strings, s) ? strings[s] : s;
     },
-    localStorage: window.localStorage
+    localStorage: localStore,
+    sessionStorage: sessionStore
   };
   window.famobi = new Proxy(api, { get: function (t, k) { return (k in t) ? t[k] : unknown(); } });
   window.famobi_analytics = unknown();
-  // The game refers to its own window through this name.
-  window.fenster = window;
+  window.famobi_tracking = unknown();
+  // "fenster" is the wrapper's window object: the real window, plus stubs
+  // for what only the wrapper had (subscribeToOffsetUpdates...).
+  window.fenster = new Proxy({}, {
+    get: function (t, k) {
+      if (k in window) { var v = window[k]; return typeof v === 'function' && !/^[A-Z]/.test(String(k)) ? v.bind(window) : v; }
+      return unknown();
+    },
+    set: function (t, k, v) { window[k] = v; return true; },
+    has: function (t, k) { return true; }
+  });
 
   // Pause and resume with the tab, as the wrapper does.
   document.addEventListener('visibilitychange', function () {
@@ -550,36 +762,28 @@ class GameProxyService
     if (h) { try { h(); } catch (e) {} }
   });
 
-  // Games cannot open new tabs from the sandboxed frame.
+  // No new tabs or windows from the game.
   window.open = function () { return null; };
+})();
+JS;
+    }
 
-  // The sandboxed frame has an opaque origin, so the game's own images count as
-  // cross-origin, and WebGL refuses to use them as textures. Ask for CORS on
-  // every image the game sets; the proxy answers with Access-Control-Allow-Origin.
-  var srcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
-  if (srcDesc && srcDesc.set) {
-    Object.defineProperty(HTMLImageElement.prototype, 'src', {
-      configurable: true,
-      enumerable: srcDesc.enumerable,
-      get: srcDesc.get,
-      set: function (v) { if (!this.crossOrigin) this.crossOrigin = 'anonymous'; srcDesc.set.call(this, v); }
-    });
-  }
-
-  // ---- the game's scripts, in order ---------------------------------------
-  // Files load one after another, and the function entries run between them,
-  // as the Famobi bootstrap ran them. A file that fails does not stop the rest.
+    /** Takes the Famobi bootstrap's place: runs the game's script list in order. */
+    private function loaderShim(): string
+    {
+        return <<<'JS'
+(function () {
   var list = (window.famobi_gameJS || []).slice();
   (function next() {
     if (!list.length) return;
     var entry = list.shift();
     if (typeof entry === 'function') {
-      try { entry(); } catch (e) {}
+      try { entry(); } catch (e) { if (window.console) console.error(e); }
       next();
       return;
     }
     var s = document.createElement('script');
-    s.src = entry; // relative: resolves against the proxy page, so it goes through the proxy
+    s.src = entry;
     s.onload = next;
     s.onerror = next;
     document.head.appendChild(s);

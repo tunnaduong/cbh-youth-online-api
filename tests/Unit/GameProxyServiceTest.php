@@ -75,20 +75,23 @@ class GameProxyServiceTest extends TestCase
         }
     }
 
-    public function test_cookie_header_matches_domain_path_and_expiry(): void
+    public function test_save_data_is_checked(): void
     {
-        $jar = [
-            ['name' => 'a', 'value' => '1', 'domain' => 'games.cdn.famobi.com', 'path' => '/', 'expires' => null, 'secure' => true],
-            ['name' => 'b', 'value' => '2', 'domain' => 'famobi.com', 'path' => '/html5games/', 'expires' => null, 'secure' => true],
-            ['name' => 'c', 'value' => '3', 'domain' => 'games.cdn.famobi.com', 'path' => '/', 'expires' => 100, 'secure' => true],
-            ['name' => 'd', 'value' => '4', 'domain' => 'other.test', 'path' => '/', 'expires' => null, 'secure' => true],
-        ];
+        $this->assertSame(['a' => '1'], $this->proxy->cleanStorage(['a' => '1']));
+        $this->assertNull($this->proxy->cleanStorage(['a' => 1]));
+        $this->assertNull($this->proxy->cleanStorage('x'));
+        $this->assertSame(['s' => ['v' => '1', 'e' => 5]], $this->proxy->cleanCookies(['s' => ['v' => '1', 'e' => '5']]));
+        $this->assertSame([], $this->proxy->cleanCookies(null));
+        $this->assertNull($this->proxy->cleanCookies(['s' => ['v' => 1]]));
+    }
 
-        $this->assertSame(
-            'a=1; b=2',
-            $this->proxy->cookieHeader($jar, 'games.cdn.famobi.com', '/html5games/o/x/', 200)
-        );
-        $this->assertSame('a=1', $this->proxy->cookieHeader($jar, 'games.cdn.famobi.com', '/other/', 200));
+    public function test_page_address_is_on_the_game_host(): void
+    {
+        $game = $this->game('https://games.cdn.famobi.com/html5games/o/om-nom-run/v1240/');
+        $this->assertSame('https://game.chuyenbienhoa.com/g/', $this->proxy->pageUrl($game));
+        $this->assertSame('https://game.chuyenbienhoa.com/g/?t=T', $this->proxy->pageUrl($game, 'T'));
+        $this->assertStringStartsWith('sandbox allow-scripts', $this->proxy->pageCsp($game));
+        $this->assertStringNotContainsString('allow-same-origin', $this->proxy->pageCsp($game));
     }
 
     public function test_document_drops_the_famobi_bootstrap_and_keeps_the_game_script_list(): void
@@ -110,14 +113,16 @@ class GameProxyServiceTest extends TestCase
 HTML;
 
         $game = $this->game('https://games.cdn.famobi.com/html5games/o/om-nom-run/v1240/?fg_domain=x');
-        $out = $this->proxy->rewriteDocument($html, 'https://api.example.test/v1.0/games/play/TOKEN/', $game);
+        $out = $this->proxy->rewriteDocument($html, $game, ['slug' => 'g', 'storage' => ['k' => '$1 </script>']]);
 
         $this->assertStringNotContainsString('gameapi/v1.js', $out);
         $this->assertStringNotContainsString('doubleclick', $out);
         $this->assertStringContainsString('window.famobi_gameJS = [ "preloader.js", "__start__.js" ];', $out);
-        $this->assertStringContainsString('<base href="https://api.example.test/v1.0/games/play/TOKEN/">', $out);
+        // The saved value cannot close the script block it sits in.
+        $this->assertStringNotContainsString('$1 </script>', $out);
+        $this->assertLessThan(strpos($out, 'famobi_gameJS'), strpos($out, 'window.__CYO__'));
         $this->assertStringContainsString('window.famobi = new Proxy(api', $out);
-        // The game's own script is still there, and loads relative to the proxy base.
+        // The game's own script is still there.
         $this->assertStringContainsString('<script src="__start__.js"></script>', $out);
     }
 }

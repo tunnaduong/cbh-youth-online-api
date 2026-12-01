@@ -165,4 +165,10 @@ return [
     'cloudflare_turn_api_token' => env('CLOUDFLARE_TURN_API_TOKEN'),
   ],
 
+
+  // Game proxy (GameProxyService): the host games are served from.
+  'game_proxy' => [
+    'host' => env('GAME_PROXY_HOST', 'game.chuyenbienhoa.com'),
+  ],
+
 ];

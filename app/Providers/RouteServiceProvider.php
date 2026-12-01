@@ -3,6 +3,8 @@
 namespace App\Providers;
 
 use Illuminate\Cache\RateLimiting\Limit;
+use App\Http\Controllers\GameProxyController;
+use App\Services\GameProxyService;
 use Illuminate\Foundation\Support\Providers\RouteServiceProvider as ServiceProvider;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -42,10 +44,10 @@ class RouteServiceProvider extends ServiceProvider
       return Limit::perMinute(1000)->by('calls:' . ($request->user()?->id ?: $request->ip()));
     });
 
-    // One game load is dozens of file requests; key by ticket so a busy
-    // household on one IP is not throttled together.
+    // Game saves (game.chuyenbienhoa.com/{slug}/__cyo/*): key by ticket so a
+    // busy household on one IP is not throttled together.
     RateLimiter::for('game-play', function (Request $request) {
-      return Limit::perMinute(1500)->by('game-play:' . ($request->route('ticket') ?: $request->ip()));
+      return Limit::perMinute(240)->by('game-play:' . ($request->query('t') ?: $request->ip()));
     });
 
     // Each AI quiz generation call burns AI credit across the shared
@@ -70,6 +72,19 @@ class RouteServiceProvider extends ServiceProvider
     });
 
     $this->routes(function () {
+      // Game proxy host (GameProxyService): registered first so the game's own
+      // paths never reach the API / web routes. No session, cookies or CSRF.
+      Route::domain(GameProxyService::host())->group(function () {
+        Route::middleware('throttle:game-play')->group(function () {
+          Route::post('/{slug}/__cyo/save', [GameProxyController::class, 'save'])->where('slug', '[a-z0-9-]+');
+          Route::get('/{slug}/__cyo/state', [GameProxyController::class, 'state'])->where('slug', '[a-z0-9-]+');
+        });
+        Route::get('/', fn () => redirect('https://chuyenbienhoa.com/explore/games'));
+        Route::get('/{slug}/{path?}', [GameProxyController::class, 'serve'])
+          ->where('slug', '[a-z0-9-]+')
+          ->where('path', '.*');
+      });
+
       Route::middleware('api')
         ->group(base_path('routes/api.php'));
 

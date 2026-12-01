@@ -103,9 +103,16 @@ class GameController extends Controller
   {
     $game = Game::where('slug', $slug)->where('is_active', true)->firstOrFail();
 
+    $proxy = app(\App\Services\GameProxyService::class);
+    $proxied = $proxy->supports($game);
+
     return response()->json([
       ...$this->formatGame($game),
       'iframe_url' => $game->iframe_url,
+      // Ad-free copy on game.chuyenbienhoa.com (guests: progress kept on the
+      // device; signed-in players get a URL with a ticket from POST play-ticket).
+      'proxy_url' => $proxied ? $proxy->pageUrl($game) : null,
+      'proxy_host' => $proxied ? \App\Services\GameProxyService::host() : null,
     ]);
   }
 
