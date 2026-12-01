@@ -1702,6 +1702,12 @@ class TopicsController extends Controller
       }
     }
 
+    // Notify followers that the author has posted a new topic (only for
+    // approved, public/followers-only, non-anonymous posts).
+    if (($moderationOutcome['action'] ?? '') !== 'pending') {
+      NotificationService::notifyFollowersNewPost($topic);
+    }
+
     // Debug: Log the created topic
     \Log::info('Topic created successfully:', [
       'topic' => [

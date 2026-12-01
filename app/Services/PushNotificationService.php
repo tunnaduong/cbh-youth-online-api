@@ -280,6 +280,7 @@ class PushNotificationService
       'study_material_rated' => $actorName . ' đã đánh giá ' . ($notification->data['rating'] ?? 0) . '/5 ⭐ cho tài liệu của bạn',
       'moderation_pending' => (match ($notification->data['content_type'] ?? '') { 'comment' => 'Bình luận', 'story' => 'Tin', default => 'Bài viết' })
         . ' của @' . ($notification->data['author_username'] ?? 'người dùng') . ' đang chờ kiểm duyệt',
+      'new_post_from_following' => "{$actorName} vừa đăng bài viết mới: " . ($notification->data['topic_title'] ?? 'bài viết mới'),
       'system_message' => $notification->data['message'] ?? 'Bạn có thông báo mới',
     ];
 

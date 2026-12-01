@@ -71,7 +71,7 @@ class NotificationService
   {
     $socialTypes = [
       'topic_liked', 'topic_downvoted', 'comment_liked', 'comment_downvoted',
-      'topic_commented', 'comment_replied', 'mentioned', 'followed',
+      'topic_commented', 'comment_replied', 'mentioned', 'followed', 'new_post_from_following',
     ];
     $contactTypes = ['direct_message', 'message_replied'];
     $setting = in_array($notification->type, $contactTypes, true)
@@ -290,6 +290,57 @@ class NotificationService
         'url' => $topic->getUrl() . "#comment-{$comment->id}",
       ],
     ]);
+  }
+
+  /**
+   * Notify all followers of a user that they posted a new topic.
+   * Skips anonymous posts, private posts, and followers who have blocked (or been blocked by) the author.
+   */
+  public static function notifyFollowersNewPost(\App\Models\Topic $topic): void
+  {
+    // Don't notify for anonymous, private or pending/rejected posts
+    if ($topic->anonymous || $topic->privacy === 'private' || in_array($topic->status ?? 'approved', ['pending', 'rejected'])) {
+      return;
+    }
+
+    $authorId = $topic->user_id;
+
+    // Load followers in chunks to avoid memory issues on large follow lists
+    \App\Models\Follower::where('followed_id', $authorId)
+      ->select('follower_id')
+      ->chunk(200, function ($followers) use ($topic, $authorId) {
+        foreach ($followers as $follower) {
+          $followerId = $follower->follower_id;
+
+          // Skip if either side has blocked the other
+          $blocked = \App\Models\UserBlock::where(function ($q) use ($authorId, $followerId) {
+            $q->where('user_id', $authorId)->where('blocked_user_id', $followerId);
+          })->orWhere(function ($q) use ($authorId, $followerId) {
+            $q->where('user_id', $followerId)->where('blocked_user_id', $authorId);
+          })->exists();
+
+          if ($blocked) {
+            continue;
+          }
+
+          if (!self::shouldNotify($followerId, 'new_post_from_following')) {
+            continue;
+          }
+
+          self::createAndPushNotification([
+            'user_id' => $followerId,
+            'actor_id' => $authorId,
+            'type' => 'new_post_from_following',
+            'notifiable_type' => \App\Models\Topic::class,
+            'notifiable_id' => $topic->id,
+            'data' => [
+              'topic_id' => $topic->id,
+              'topic_title' => $topic->title,
+              'url' => $topic->getUrl(),
+            ],
+          ]);
+        }
+      });
   }
 
   public static function createFollowedNotification(int $followedUserId, int $actorId): ?Notification
