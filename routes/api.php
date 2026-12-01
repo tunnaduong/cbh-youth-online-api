@@ -211,8 +211,8 @@ Route::prefix('v1.0')->group(function () {
   // In-app bug reports & suggestions (guests allowed, replaces the Google Form)
   Route::middleware(['optional.auth', 'throttle:feedback'])->post('/feedback', [FeedbackController::class, 'store']);
 
-  // Anonymous confessions for CBH Youth Online Facebook page (no auth needed)
-  Route::middleware('throttle:confession')->post('/confessions', [ConfessionController::class, 'store']);
+  // Confessions for CBH Youth Online Facebook page (guests allowed; logs auth user when signed in)
+  Route::middleware(['optional.auth', 'throttle:confession'])->post('/confessions', [ConfessionController::class, 'store']);
 
   // Online Users (Public)
   Route::get('/online-users/stats', [OnlineUserController::class, 'getStats']);

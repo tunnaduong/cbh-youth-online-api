@@ -6,26 +6,32 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Anonymous confession submitted via /confession for review and manual
- * publishing to the CBH Youth Online Facebook page (#CBHCFS).
+ * Confession submitted via /confession for review and publishing to the
+ * CBH Youth Online Facebook page (#CBHCFS).
  *
- * Intentionally stores no user_id so submissions stay anonymous unless the
- * sender voluntarily fills in `author_alias`.
+ * Public submissions require no login; if the sender is authenticated or sends
+ * client metadata, the user_id, IP, user agent and device details are logged for
+ * moderation and abuse investigation in /admin/confessions.
  *
  * @property int $id
+ * @property int|null $user_id
  * @property int|null $cfs_number
  * @property string $category
  * @property string $content
  * @property array|null $image_urls
  * @property string|null $author_alias
  * @property bool $agreed_rules
- * @property string $status pending | approved | posted | rejected
+ * @property string $status pending | approved | scheduled | posted | rejected
  * @property string|null $admin_notes
  * @property string|null $facebook_post_url
  * @property int|null $reviewed_by
  * @property \Illuminate\Support\Carbon|null $reviewed_at
  * @property \Illuminate\Support\Carbon|null $posted_at
  * @property string $platform web | ios | android
+ * @property string|null $ip_address
+ * @property string|null $user_agent
+ * @property string|null $device_info
+ * @property array|null $client_meta
  */
 class Confession extends Model
 {
@@ -51,6 +57,7 @@ class Confession extends Model
   public const PLATFORMS = ['web', 'ios', 'android'];
 
   protected $fillable = [
+    'user_id',
     'cfs_number',
     'category',
     'content',
@@ -69,11 +76,16 @@ class Confession extends Model
     'posted_at',
     'platform',
     'ip_hash',
+    'ip_address',
+    'user_agent',
+    'device_info',
+    'client_meta',
   ];
 
   protected $hidden = ['ip_hash'];
 
   protected $casts = [
+    'user_id' => 'integer',
     'cfs_number' => 'integer',
     'image_urls' => 'array',
     'agreed_rules' => 'boolean',
@@ -81,7 +93,13 @@ class Confession extends Model
     'reviewed_at' => 'datetime',
     'scheduled_at' => 'datetime',
     'posted_at' => 'datetime',
+    'client_meta' => 'array',
   ];
+
+  public function user()
+  {
+    return $this->belongsTo(AuthAccount::class, 'user_id');
+  }
 
   public function reviewer()
   {
