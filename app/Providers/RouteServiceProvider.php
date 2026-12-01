@@ -80,6 +80,7 @@ class RouteServiceProvider extends ServiceProvider
           Route::get('/{slug}/__cyo/state', [GameProxyController::class, 'state'])->where('slug', '[a-z0-9-]+');
         });
         Route::get('/', fn () => redirect('https://chuyenbienhoa.com/explore/games'));
+        Route::get('/__cyo/idb.js', [GameProxyController::class, 'idbScript']);
         // Famobi pages ask for these from the site root.
         Route::get('/html5games/gameapi/v1.js', [GameProxyController::class, 'famobiLoader']);
         Route::get('/html5games/{path}', [GameProxyController::class, 'famobiShared'])->where('path', '.*');

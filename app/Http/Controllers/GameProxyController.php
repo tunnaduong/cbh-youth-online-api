@@ -134,6 +134,16 @@ class GameProxyController extends Controller
     ]);
   }
 
+  /** GET game.chuyenbienhoa.com/__cyo/idb.js: in-memory IndexedDB synced with the save (resources/game-proxy/idb.src.js). */
+  public function idbScript()
+  {
+    return response(file_get_contents(resource_path('game-proxy/idb.js')), 200, [
+      'Content-Type' => 'application/javascript; charset=UTF-8',
+      'Access-Control-Allow-Origin' => '*',
+      'Cache-Control' => 'public, max-age=3600',
+    ]);
+  }
+
   /** GET game.chuyenbienhoa.com/html5games/gameapi/v1.js: see GameProxyService::famobiLoaderScript(). */
   public function famobiLoader()
   {

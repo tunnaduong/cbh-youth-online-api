@@ -116,7 +116,7 @@ HTML;
         $out = $this->proxy->rewriteDocument($html, $game, ['slug' => 'g', 'storage' => ['k' => '$1 </script>']]);
 
         $this->assertStringNotContainsString('gameapi/v1.js', $out);
-        $this->assertStringNotContainsString('doubleclick', $out);
+        $this->assertStringNotContainsString('gpt.js', $out);
         $this->assertStringContainsString('window.famobi_gameJS = [ "preloader.js", "__start__.js" ];', $out);
         // The saved value cannot close the script block it sits in.
         $this->assertStringNotContainsString('$1 </script>', $out);

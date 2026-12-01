@@ -42,9 +42,9 @@ class GameProxyService
 
     public const MAX_STORAGE_KEYS = 1000;
 
-    public const MAX_STORAGE_VALUE_BYTES = 524288;
+    public const MAX_STORAGE_VALUE_BYTES = 3500000;
 
-    public const MAX_STORAGE_BYTES = 1048576;
+    public const MAX_STORAGE_BYTES = 4500000;
 
     public const MAX_COOKIES = 100;
 
@@ -525,10 +525,17 @@ JS;
 
         // 1. Storage, cookies and the Famobi stand-in go first in <head>, before
         //    any of the game's scripts can run.
-        $html = preg_replace_callback('/<head([^>]*)>/i', fn ($m) => "<head{$m[1]}>\n<script>".$setup.'</script>', $html, 1, $count);
+        // The in-memory IndexedDB (resources/game-proxy/idb.js) loads right
+        // after, still before any of the game's scripts.
+        $first = '<script>'.$setup.'</script><script src="/__cyo/idb.js"></script>';
+        $html = preg_replace_callback('/<head([^>]*)>/i', fn ($m) => "<head{$m[1]}>\n".$first, $html, 1, $count);
         if ($count === 0) {
-            $html = '<script>'.$setup.'</script>'.$html;
+            $html = $first.$html;
         }
+
+        // Pages that load Famobi's v1.js by full address would get the
+        // redirect to the ad wrapper from it: use this host's loader instead.
+        $html = preg_replace('#(?:https?:)?//games\.cdn\.famobi\.com(/html5games/gameapi/v1\.js)#i', '$1', $html);
 
         // 2. With Famobi's real API (famobiReal), the page's bootstrap stays: it
         //    asks this host for /html5games/gameapi/v1.js, which loads the API
@@ -567,7 +574,8 @@ JS;
     public function pageCsp(Game $game): string
     {
         $upstream = parse_url((string) $this->gameBase($game), PHP_URL_HOST);
-        $famobi = $this->famobiIds($game) ? 'api.famobi.com' : null;
+        // Famobi's core API only (its /gameapi/script/ redirects to the ad wrapper).
+        $famobi = $this->famobiIds($game) ? 'api.famobi.com/assets/' : null;
         $scriptHosts = array_map(fn ($h) => 'https://'.$h, array_filter([self::host(), $upstream, $famobi, ...self::SCRIPT_CDNS]));
 
         return implode('; ', [
@@ -612,7 +620,22 @@ JS;
 
   var version = C.version || 0;
   var local = new Map();
-  Object.keys(initialStorage).forEach(function (k) { local.set(k, String(initialStorage[k])); });
+  // Extra parts of the save that are not the game's localStorage
+  // (__cyo_idb = the IndexedDB dump made by /__cyo/idb.js).
+  var extra = {};
+  Object.keys(initialStorage).forEach(function (k) {
+    if (k.indexOf('__cyo_') === 0) { extra[k] = String(initialStorage[k]); return; }
+    local.set(k, String(initialStorage[k]));
+  });
+  try { Object.defineProperty(window, '__cyoIdbRestore', { configurable: true, value: extra.__cyo_idb || null }); } catch (e) {}
+  try {
+    Object.defineProperty(window, '__cyoSync', { configurable: true, value: {
+      set: function (k, v) {
+        if (v === null || v === undefined || v === '') { if (k in extra) { delete extra[k]; changed(); } return; }
+        if (extra[k] !== v) { extra[k] = String(v); changed(); }
+      }
+    } });
+  } catch (e) {}
   var jar = {};
   Object.keys(initialCookies).forEach(function (k) { var c = initialCookies[k]; if (c && typeof c.v === 'string') jar[k] = { v: c.v, e: c.e || null }; });
 
@@ -624,7 +647,7 @@ JS;
     var now = Date.now();
     var cookies = {};
     Object.keys(jar).forEach(function (k) { if (!jar[k].e || jar[k].e > now) cookies[k] = jar[k]; });
-    return { storage: Object.fromEntries(local), cookies: cookies, base: version };
+    return { storage: Object.assign(Object.fromEntries(local), extra), cookies: cookies, base: version };
   }
 
   function tellParent(data) {
@@ -744,12 +767,27 @@ JS;
       Object.defineProperty(XMLHttpRequest.prototype, 'withCredentials', { configurable: true, get: function () { return false; }, set: function () {} });
     }
   } catch (e) {}
+  // Tracking and ad pings answer "ok, nothing" without leaving the page.
+  var BLOCKED = /(^|\.)(ip-api\.com|tracking\.html5games\.com|data\.html5games\.com|game-collector\.famobi\.com|google-analytics\.com|googletagmanager\.com|doubleclick\.net|googlesyndication\.com|googleadservices\.com|adservice\.google\.com|imasdk\.googleapis\.com|mixpanel\.com|mxpnl\.com|gameanalytics\.com|cookiepro\.com|cookielaw\.org|amazon-adsystem\.com|adnxs\.com|pubmatic\.com|rubiconproject\.com|criteo\.com|taboola\.com|outbrain\.com)$/i;
+  function blocked(u) {
+    try { return BLOCKED.test(new URL(String(u && u.url ? u.url : u), document.baseURI).hostname); } catch (e) { return false; }
+  }
   var nativeFetch = window.fetch;
   if (nativeFetch) {
     window.fetch = function (input, init) {
+      if (blocked(input)) return Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
       if (init && init.credentials === 'include') { init = Object.assign({}, init, { credentials: 'same-origin' }); }
       return nativeFetch.call(window, input, init);
     };
+  }
+  var xhrOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    if (blocked(url)) { arguments[0] = 'GET'; arguments[1] = 'data:application/json,%7B%7D'; }
+    return xhrOpen.apply(this, arguments);
+  };
+  if (navigator.sendBeacon) {
+    var beacon = navigator.sendBeacon.bind(navigator);
+    try { navigator.sendBeacon = function (u, d) { return blocked(u) ? true : beacon(u, d); }; } catch (e) {}
   }
 
   // The game's own images count as cross-origin here, and WebGL refuses them
