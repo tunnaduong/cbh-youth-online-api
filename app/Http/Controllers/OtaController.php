@@ -32,42 +32,53 @@ class OtaController extends Controller
     }
 
     $runtimeVersion = $this->sanitizeRuntimeVersion((string) ($request->header('expo-runtime-version') ?: $request->query('runtime-version') ?: '7.4.10'));
-    $channel = $this->sanitizeChannel((string) ($request->header('expo-channel-name') ?: $request->query('channel') ?: 'production'));
+    $rawChannel = $this->sanitizeChannel((string) ($request->header('expo-channel-name') ?: $request->query('channel') ?: 'production'));
     $currentUpdateId = (string) ($request->header('expo-current-update-id') ?: $request->query('current_update_id') ?: '');
 
-    // Allow individual users to request a rollback to embedded via a custom header.
-    // The header is set temporarily by the mobile app, cleared before the app reloads,
-    // so only one manifest request carries it and no infinite rollback loop occurs.
-    $userRollback = $request->header('x-ota-user-rollback') === '1';
+    // Allow individual users to request a rollback to embedded.
+    // expo-updates only permits runtime overrides for header keys declared in build-time
+    // updates.requestHeaders (only `expo-channel-name` on shipped binaries), so clients
+    // signal rollback via `<channel>-rollback` (or `rollback`) in `expo-channel-name`.
+    // Keep accepting legacy `x-ota-user-rollback: 1` as well.
+    $channelRollback = ($rawChannel === 'rollback' || str_ends_with($rawChannel, '-rollback'));
+    $channel = $rawChannel;
+    if ($channelRollback) {
+      $stripped = $rawChannel === 'rollback' ? '' : substr($rawChannel, 0, -strlen('-rollback'));
+      $channel = $this->sanitizeChannel($stripped !== '' ? $stripped : 'production');
+    }
+    $userRollback = $channelRollback || $request->header('x-ota-user-rollback') === '1';
 
     $otaDir = storage_path("app/ota/{$channel}/{$runtimeVersion}");
     $currentFile = "{$otaDir}/current.json";
 
+    // Per-user rollback request: immediately return rollBackToEmbedded for this request only.
+    // commitTime must be strictly newer than the running OTA's commitTime, otherwise
+    // expo-updates LoaderSelectionPolicyFilterAware ignores the directive.
+    if ($userRollback) {
+      $rollbackTime = now('UTC');
+      if (file_exists($currentFile)) {
+        $currentData = json_decode((string) file_get_contents($currentFile), true);
+        if (is_array($currentData) && !empty($currentData['created_at'])) {
+          $currentCreatedAt = \Illuminate\Support\Carbon::parse($currentData['created_at'])->utc();
+          if ($rollbackTime->lte($currentCreatedAt)) {
+            $rollbackTime = $currentCreatedAt->copy()->addSecond();
+          }
+        }
+      }
+
+      return $this->returnDirective($request, 'rollBackToEmbedded', [
+        'parameters' => ['commitTime' => $rollbackTime->format('Y-m-d\TH:i:s.v\Z')],
+      ]);
+    }
+
     // If no update is published for this channel & runtime version yet
     if (!file_exists($currentFile)) {
-      if ($userRollback) {
-        $commitTime = now('UTC')->format('Y-m-d\TH:i:s.v\Z');
-        return $this->returnDirective($request, 'rollBackToEmbedded', [
-          'parameters' => ['commitTime' => $commitTime],
-        ]);
-      }
       return $this->returnDirective($request, 'noUpdateAvailable');
     }
 
     $current = json_decode((string) file_get_contents($currentFile), true);
     if (!is_array($current) || empty($current['update_id'])) {
       return $this->returnDirective($request, 'noUpdateAvailable');
-    }
-
-    // Per-user rollback request: immediately return rollBackToEmbedded for this request only.
-    if ($userRollback) {
-      $commitTime = !empty($current['created_at'])
-        ? \Illuminate\Support\Carbon::parse($current['created_at'])->utc()->format('Y-m-d\TH:i:s.v\Z')
-        : now('UTC')->format('Y-m-d\TH:i:s.v\Z');
-
-      return $this->returnDirective($request, 'rollBackToEmbedded', [
-        'parameters' => ['commitTime' => $commitTime],
-      ]);
     }
 
     // Check if the current channel is marked for roll back to embedded binary
