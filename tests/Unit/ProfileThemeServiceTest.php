@@ -210,6 +210,23 @@ class ProfileThemeServiceTest extends TestCase
         $this->assertSame(['member_tier' => 'active'], ProfileThemeService::forAuthor($this->user(150)));
     }
 
+    public function test_admins_carry_the_admin_flag_for_the_qtv_badge(): void
+    {
+        $admin = $this->user(0);
+        $admin->role = 'admin';
+        $this->assertSame(['is_admin' => true], ProfileThemeService::forAuthor($admin));
+
+        $themed = $this->user(150);
+        $themed->role = 'admin';
+        $this->assertTrue(ProfileThemeService::forAuthor($themed)['is_admin']);
+
+        // Teachers and members do not get it.
+        $teacher = $this->user(150);
+        $teacher->role = 'teacher';
+        $this->assertArrayNotHasKey('is_admin', ProfileThemeService::forAuthor($teacher));
+        $this->assertArrayNotHasKey('is_admin', ProfileThemeService::forAuthor($this->user(150)));
+    }
+
     public function test_custom_frames_need_the_pro_plus_tier_and_an_uploaded_image(): void
     {
         $theme = ProfileThemeService::normalize(['avatar_frame' => 'custom', 'profile_frame' => 'custom']);
