@@ -35,17 +35,39 @@ class OtaController extends Controller
     $channel = $this->sanitizeChannel((string) ($request->header('expo-channel-name') ?: $request->query('channel') ?: 'production'));
     $currentUpdateId = (string) ($request->header('expo-current-update-id') ?: $request->query('current_update_id') ?: '');
 
+    // Allow individual users to request a rollback to embedded via a custom header.
+    // The header is set temporarily by the mobile app, cleared before the app reloads,
+    // so only one manifest request carries it and no infinite rollback loop occurs.
+    $userRollback = $request->header('x-ota-user-rollback') === '1';
+
     $otaDir = storage_path("app/ota/{$channel}/{$runtimeVersion}");
     $currentFile = "{$otaDir}/current.json";
 
     // If no update is published for this channel & runtime version yet
     if (!file_exists($currentFile)) {
+      if ($userRollback) {
+        $commitTime = now('UTC')->format('Y-m-d\TH:i:s.v\Z');
+        return $this->returnDirective($request, 'rollBackToEmbedded', [
+          'parameters' => ['commitTime' => $commitTime],
+        ]);
+      }
       return $this->returnDirective($request, 'noUpdateAvailable');
     }
 
     $current = json_decode((string) file_get_contents($currentFile), true);
     if (!is_array($current) || empty($current['update_id'])) {
       return $this->returnDirective($request, 'noUpdateAvailable');
+    }
+
+    // Per-user rollback request: immediately return rollBackToEmbedded for this request only.
+    if ($userRollback) {
+      $commitTime = !empty($current['created_at'])
+        ? \Illuminate\Support\Carbon::parse($current['created_at'])->utc()->format('Y-m-d\TH:i:s.v\Z')
+        : now('UTC')->format('Y-m-d\TH:i:s.v\Z');
+
+      return $this->returnDirective($request, 'rollBackToEmbedded', [
+        'parameters' => ['commitTime' => $commitTime],
+      ]);
     }
 
     // Check if the current channel is marked for roll back to embedded binary
