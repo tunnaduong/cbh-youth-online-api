@@ -83,9 +83,58 @@ class NotificationController extends Controller
     $this->excludeBlockedActors($query, (int) $user->id);
     $count = $query->count();
 
+    // `unseen_count`: unread ones that arrived since the user last opened the
+    // notifications tab (`POST /notifications/seen`) - what the app's bell
+    // badge shows. `unread_count` is unchanged for older clients / the web.
+    $unseen = $count;
+    if (self::hasSeenColumn()) {
+      $unseenQuery = Notification::where('user_id', $user->id)->unread()->whereNull('seen_at');
+      $this->excludeBlockedActors($unseenQuery, (int) $user->id);
+      $unseen = $unseenQuery->count();
+    }
+
     return response()->json([
       'unread_count' => $count,
+      'unseen_count' => $unseen,
     ]);
+  }
+
+  /**
+   * The user opened the notifications tab: clear the bell badge without
+   * marking anything read (each notification stays unread until opened or
+   * "mark all as read").
+   *
+   * @return \Illuminate\Http\JsonResponse
+   */
+  public function markAllAsSeen()
+  {
+    $user = Auth::user();
+
+    $updated = 0;
+    if (self::hasSeenColumn()) {
+      $updated = Notification::where('user_id', $user->id)
+        ->whereNull('seen_at')
+        ->update(['seen_at' => now()]);
+    }
+
+    return response()->json([
+      'message' => 'All notifications marked as seen',
+      'updated_count' => $updated,
+    ]);
+  }
+
+  /** `seen_at` exists only once the 2026_12_02_000003 migration has run. */
+  private static function hasSeenColumn(): bool
+  {
+    static $has = null;
+    if ($has === null) {
+      try {
+        $has = \Illuminate\Support\Facades\Schema::hasColumn('cyo_notifications', 'seen_at');
+      } catch (\Throwable $e) {
+        $has = false;
+      }
+    }
+    return $has;
   }
 
   /**

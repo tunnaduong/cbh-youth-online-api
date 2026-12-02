@@ -381,6 +381,7 @@ Route::prefix('v1.0')->group(function () {
       Route::get('/unread-count', [NotificationController::class, 'getUnreadCount']);
       Route::post('/{id}/read', [NotificationController::class, 'markAsRead']);
       Route::post('/read-all', [NotificationController::class, 'markAllAsRead']);
+      Route::post('/seen', [NotificationController::class, 'markAllAsSeen']);
 
       // Push notification subscriptions (must be before /{id} route to avoid route conflict)
       Route::post('/subscribe', [NotificationController::class, 'subscribe']);
