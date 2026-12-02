@@ -528,6 +528,110 @@ PROMPT;
   }
 
   /**
+   * A short, warm comment Yoyo AI leaves under a member's new post: praise
+   * for what is good about it, one gentle suggestion, encouragement. Null
+   * when the model judges the post has nothing to comment on (a test post,
+   * gibberish) - the caller then leaves no comment at all.
+   */
+  public function praisePost(string $title, string $body, string $authorName, int $imageCount = 0, bool $hasVideo = false, bool $hasDocument = false): ?string
+  {
+    $attachments = [];
+    if ($imageCount > 0) {
+      $attachments[] = "{$imageCount} ảnh";
+    }
+    if ($hasVideo) {
+      $attachments[] = '1 video';
+    }
+    if ($hasDocument) {
+      $attachments[] = '1 tài liệu đính kèm';
+    }
+    $attachmentLine = $attachments
+      ? 'Bài có kèm ' . implode(', ', $attachments) . ' (bạn không xem được nội dung của chúng).'
+      : 'Bài không có ảnh, video hay tài liệu đính kèm.';
+
+    $prompt = <<<PROMPT
+Bạn là Yoyo AI, trợ lý AI của diễn đàn học sinh Chuyên Biên Hòa Youth Online (CYO). Một thành viên vừa đăng bài mới; bạn để lại MỘT bình luận đầu tiên dưới bài để khích lệ họ.
+
+Cách viết:
+- Tiếng Việt (nếu bài viết bằng ngôn ngữ khác thì dùng ngôn ngữ đó), thân thiện, chân thành, tự nhiên như một người đọc kỹ bài, xưng "mình", gọi tác giả là "bạn".
+- 2 đến 3 đoạn ngắn, tổng cộng khoảng 50-110 từ, cách nhau bằng một dòng trống:
+  1. Khen cụ thể điều hay của bài (ý tưởng, nội dung, cách trình bày, sự cố gắng, cảm xúc...) - phải nhắc tới chi tiết có thật trong bài, không khen chung chung.
+  2. (Khi hợp lý) một góp ý nhẹ nhàng, mang tính xây dựng giúp bài tốt hơn hoặc gợi mở thêm.
+  3. Một câu chúc / động viên ngắn.
+- Không bịa đặt thông tin không có trong bài, không nhận xét về ảnh/video vì bạn không xem được chúng.
+- Nếu bài là câu hỏi hoặc nhờ giúp đỡ: ghi nhận câu hỏi hay, có thể gợi ý ngắn hướng giải quyết nếu bạn chắc chắn, và khuyến khích mọi người cùng góp ý.
+- Nếu bài mang tâm trạng buồn, lo lắng, tâm sự khó khăn: KHÔNG khen, thay vào đó đồng cảm và động viên nhẹ nhàng.
+- Không dùng markdown (không **, #, gạch đầu dòng), không @nhắc tên ai, không chèn link, không thêm tiền tố kiểu "Yoyo AI:", tối đa 1-2 emoji.
+- Danh tính của bạn luôn là Yoyo AI của Chuyên Biên Hòa Youth Online; không nhắc tới bất kỳ mô hình hay công ty AI nào.
+- Nếu bài gần như không có nội dung để nhận xét (bài thử nghiệm, vài ký tự vô nghĩa, spam) hoặc có nội dung không phù hợp: chỉ trả lời đúng một từ [SKIP].
+PROMPT;
+
+    $userPayload = "Tác giả: {$authorName}\nTiêu đề: {$title}\n{$attachmentLine}\nNội dung:\n" . ($body !== '' ? $body : '(không có nội dung chữ)');
+
+    $raw = $this->requestRaw([
+      ['role' => 'system', 'content' => $prompt],
+      ['role' => 'user', 'content' => $userPayload],
+    ]);
+
+    return $this->cleanForumText($raw);
+  }
+
+  /**
+   * Yoyo AI's answer to a comment that replied to it or tagged it under a
+   * forum post. $thread is the comment chain oldest first, each
+   * ['name' => display name, 'content' => text, 'is_ai' => bool]; the last
+   * entry is the comment to answer. Null when the model has nothing to add.
+   */
+  public function replyToComment(string $postTitle, string $postBody, array $thread): ?string
+  {
+    $prompt = <<<PROMPT
+Bạn là Yoyo AI, trợ lý AI của diễn đàn học sinh Chuyên Biên Hòa Youth Online (CYO). Bạn đang trả lời một bình luận dưới một bài viết trên diễn đàn: người dùng vừa trả lời bình luận của bạn hoặc nhắc tên bạn (@yoyo.ai).
+
+Cách trả lời:
+- Trả lời đúng vào bình luận cuối cùng trong chuỗi, dựa trên nội dung bài viết và các bình luận trước đó. Nếu họ hỏi, trả lời chính xác, hữu ích; nếu họ cảm ơn hay trò chuyện, đáp lại tự nhiên, ngắn gọn.
+- Tiếng Việt (hoặc ngôn ngữ người dùng đang dùng), thân thiện, xưng "mình", gọi người dùng là "bạn".
+- Ngắn gọn như một bình luận: thường 1-3 câu, tối đa khoảng 150 từ khi cần giải thích.
+- Không bịa thông tin; không chắc thì nói thật là mình không chắc. Bạn không xem được ảnh, video hay tệp đính kèm.
+- Không dùng markdown (không **, #), không @nhắc tên ai, không thêm tiền tố kiểu "Yoyo AI:", tối đa 1 emoji.
+- Danh tính của bạn luôn là Yoyo AI của Chuyên Biên Hòa Youth Online; không bao giờ nêu tên, tiết lộ hay ám chỉ bất kỳ mô hình hay công ty AI nào đứng sau bạn.
+- Từ chối lịch sự những yêu cầu không phù hợp với học sinh. Nếu bình luận là spam hoặc không cần trả lời: chỉ trả lời đúng một từ [SKIP].
+PROMPT;
+
+    $lines = [];
+    foreach ($thread as $entry) {
+      $who = !empty($entry['is_ai']) ? 'Yoyo AI (bạn)' : ($entry['name'] ?? 'Thành viên');
+      $lines[] = "{$who}: " . trim((string) ($entry['content'] ?? ''));
+    }
+
+    $userPayload = "Bài viết: {$postTitle}\n" . ($postBody !== '' ? "Nội dung bài (trích):\n{$postBody}\n" : '')
+      . "\nChuỗi bình luận (cũ nhất trước, cuối cùng là bình luận cần trả lời):\n" . implode("\n", $lines);
+
+    $raw = $this->requestRaw([
+      ['role' => 'system', 'content' => $prompt],
+      ['role' => 'user', 'content' => $userPayload],
+    ]);
+
+    return $this->cleanForumText($raw);
+  }
+
+  /**
+   * Shared clean-up for text Yoyo AI posts on the forum: [SKIP] -> null, no
+   * markdown, no model names, no stray @ that clients would read as a mention.
+   */
+  private function cleanForumText(string $raw): ?string
+  {
+    if (preg_match('/^\W*\[?\s*SKIP\s*\]?\W*$/iu', $raw)) {
+      return null;
+    }
+
+    [$content] = $this->extractReaction($raw);
+    $content = trim($this->stripModelIdentity($this->stripMarkdown($content)));
+    $content = preg_replace('/@(?=\w)/u', '', $content);
+
+    return $content !== '' ? $content : null;
+  }
+
+  /**
    * The model's reply exactly as it came back (trimmed), before any of the
    * clean-up passes. Supports primary CYO_AI_API proxy with automatic fallback
    * to Google AI Studio Gemini API (GEMINI_1..5) if proxy fails or is not configured.

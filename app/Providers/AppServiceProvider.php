@@ -41,7 +41,7 @@ class AppServiceProvider extends ServiceProvider
       \App\Models\AuditLog::recordChanges(
         'UPDATE_PROFILE',
         $profile,
-        ['profile_name', 'bio', 'birthday', 'gender', 'location', 'hide_email', 'profile_picture', 'cover_photo', 'profile_theme', 'verified'],
+        ['profile_name', 'bio', 'birthday', 'gender', 'location', 'class_name', 'hide_email', 'profile_picture', 'cover_photo', 'profile_theme', 'verified'],
         $profile->auth_account_id,
         'profile'
       );

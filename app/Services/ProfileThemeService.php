@@ -577,6 +577,10 @@ class ProfileThemeService
       'teacher' => ['is_teacher' => true],
       default => [],
     };
+    // Yoyo AI's account gets an [AI] badge the same way.
+    if ($user?->is_ai) {
+      $extra = ['is_ai' => true];
+    }
     if ($theme === null) {
       return $tierId || $extra ? array_filter(['member_tier' => $tierId]) + $extra : null;
     }

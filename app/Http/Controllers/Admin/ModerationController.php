@@ -140,6 +140,7 @@ class ModerationController extends Controller
             if ($topic = Topic::find($entry->content_id)) {
                 ContentModerationService::sendApprovedEmail($topic, 'topic');
                 ContentModerationService::notifyAuthorApproved($topic, 'topic');
+                \App\Jobs\GeneratePostPraiseComment::dispatchFor($topic);
             }
         } elseif ($entry->content_type === 'comment') {
             TopicComment::where('id', $entry->content_id)->update([
@@ -149,6 +150,7 @@ class ModerationController extends Controller
             if ($comment = TopicComment::find($entry->content_id)) {
                 ContentModerationService::sendApprovedEmail($comment, 'comment');
                 ContentModerationService::notifyAuthorApproved($comment, 'comment');
+                \App\Jobs\GenerateCommentAiReply::dispatchFor($comment);
             }
         } elseif ($entry->content_type === 'story') {
             if ($story = Story::find($entry->content_id)) {

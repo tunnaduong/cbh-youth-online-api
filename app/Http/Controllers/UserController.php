@@ -556,10 +556,13 @@ class UserController extends Controller
         'birthday_raw' => $user->profile->birthday ?? null,
         'gender' => $user->profile->gender ?? null,
         'location' => $user->profile->location ?? null,
+        'class_name' => $user->profile->class_name ?? null,
         'email' => $visibleEmail,
         'hide_email' => $isOwnProfile ? (bool) ($user->profile->hide_email ?? false) : null,
         'verified' => $user->profile->verified == 1 ? true : false,
         'role' => $user->role ?? null,
+        // Yoyo AI's account: clients draw an [AI] badge after its name.
+        'is_ai' => (bool) $user->is_ai,
         'last_username_change' => $user->profile->last_username_change ?? null,
         'joined_at' => $user->created_at->translatedFormat('\T\h\á\n\g m Y'),
         'theme' =>ProfileThemeService::forDisplay($user),
@@ -937,6 +940,7 @@ class UserController extends Controller
       'birthday' => 'nullable|date|after:1899-12-31|before:today',
       'gender' => 'nullable|string|in:Male,Female',
       'location' => 'nullable|string|max:255',
+      'class_name' => ['nullable', 'string', \Illuminate\Validation\Rule::in(\App\Models\UserProfile::classNames())],
       'hide_email' => 'nullable|boolean',
       ...ProfileThemeService::rules(),
     ]);

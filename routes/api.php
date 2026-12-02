@@ -381,6 +381,7 @@ Route::prefix('v1.0')->group(function () {
       Route::get('/unread-count', [NotificationController::class, 'getUnreadCount']);
       Route::post('/{id}/read', [NotificationController::class, 'markAsRead']);
       Route::post('/read-all', [NotificationController::class, 'markAllAsRead']);
+      Route::post('/seen', [NotificationController::class, 'markAllAsSeen']);
 
       // Push notification subscriptions (must be before /{id} route to avoid route conflict)
       Route::post('/subscribe', [NotificationController::class, 'subscribe']);
@@ -478,6 +479,9 @@ Route::prefix('v1.0')->group(function () {
       Route::post('conversations/{conversationId}/messages', [ChatController::class, 'sendMessage']);
       Route::post('conversations/{conversationId}/read', [ChatController::class, 'markAsRead']);
       Route::post('conversations/{conversationId}/delivered', [ChatController::class, 'markAsDelivered']);
+      Route::get('conversations/{conversationId}/settings', [ChatController::class, 'getConversationSettings']);
+      Route::put('conversations/{conversationId}/settings', [ChatController::class, 'updateConversationSettings']);
+      Route::delete('conversations/{conversationId}', [ChatController::class, 'deleteConversationForMe']);
       Route::delete('messages/{messageId}', [ChatController::class, 'deleteMessage']);
       Route::put('messages/{messageId}', [ChatController::class, 'editMessage']);
       Route::post('messages/{messageId}/recall', [ChatController::class, 'recallMessage']);

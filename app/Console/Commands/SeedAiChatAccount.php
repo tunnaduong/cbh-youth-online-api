@@ -64,6 +64,12 @@ class SeedAiChatAccount extends Command
       $this->info("Updated display name to \"{$name}\".");
     }
 
+    // Verified tick next to the name, like official accounts.
+    if ((string) $profile->verified !== '1') {
+      $profile->update(['verified' => '1']);
+      $this->info('Marked the AI account as verified.');
+    }
+
     $this->downloadAvatar($account, $profile, $avatarUrl, $forceAvatar);
 
     $this->info('Done.');

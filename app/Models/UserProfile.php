@@ -45,7 +45,23 @@ class UserProfile extends Model
      *
      * @var array<int, string>
      */
-    protected $fillable = ['auth_account_id', 'profile_name', 'profile_username', 'bio', 'profile_picture', 'cover_photo', 'oauth_profile_picture', 'birthday', 'gender', 'location', 'hide_email', 'verified', 'last_username_change', 'profile_theme', 'custom_avatar_frame', 'custom_profile_frame'];
+    /** Grades and specializations a profile class can be (e.g. "11 Toán"). */
+    public const CLASS_GRADES = ['10', '11', '12'];
+    public const CLASS_MAJORS = ['Toán', 'Lý', 'Hóa', 'Sinh', 'Tin', 'Văn', 'Sử', 'Địa', 'Anh', 'Nga'];
+
+    /** Every valid class name: "10 Toán" ... "12 Nga". */
+    public static function classNames(): array
+    {
+        $names = [];
+        foreach (self::CLASS_GRADES as $grade) {
+            foreach (self::CLASS_MAJORS as $major) {
+                $names[] = "$grade $major";
+            }
+        }
+        return $names;
+    }
+
+    protected $fillable = ['auth_account_id', 'profile_name', 'profile_username', 'bio', 'profile_picture', 'cover_photo', 'oauth_profile_picture', 'birthday', 'gender', 'location', 'class_name', 'hide_email', 'verified', 'last_username_change', 'profile_theme', 'custom_avatar_frame', 'custom_profile_frame'];
 
     /**
      * @var array<string, string>

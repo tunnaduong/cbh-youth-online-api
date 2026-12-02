@@ -232,6 +232,14 @@ class ProfileThemeServiceTest extends TestCase
         $this->assertArrayNotHasKey('is_teacher', ProfileThemeService::forAuthor($this->user(150)));
     }
 
+    public function test_the_ai_account_carries_the_ai_badge_flag(): void
+    {
+        $ai = $this->user(0);
+        $ai->is_ai = true;
+        $this->assertSame(['is_ai' => true], ProfileThemeService::forAuthor($ai));
+        $this->assertArrayNotHasKey('is_ai', ProfileThemeService::forAuthor($this->user(150)) ?? []);
+    }
+
     public function test_custom_frames_need_the_pro_plus_tier_and_an_uploaded_image(): void
     {
         $theme = ProfileThemeService::normalize(['avatar_frame' => 'custom', 'profile_frame' => 'custom']);
