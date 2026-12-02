@@ -29,4 +29,21 @@ return [
     */
 
     'school_account' => env('FORUM_SCHOOL_ACCOUNT', 'DoanTruongCBH'),
+
+    /*
+    |--------------------------------------------------------------------------
+    | Yoyo AI bình luận khen bài viết mới
+    |--------------------------------------------------------------------------
+    |
+    | Khi bật, mỗi bài viết mới (đã được duyệt, không riêng tư) sẽ được Yoyo AI
+    | để lại một bình luận khen ngợi / góp ý nhẹ - xem
+    | App\Jobs\GeneratePostPraiseComment. Bài của tài khoản Đoàn trường và bài
+    | trong subforum Tin tức Đoàn luôn được bỏ qua.
+    |
+    */
+
+    'ai_praise_comments' => env('FORUM_AI_PRAISE_COMMENTS', true),
+
+    // Số giây chờ trước khi Yoyo AI bình luận, để không có cảm giác máy móc.
+    'ai_praise_delay' => (int) env('FORUM_AI_PRAISE_DELAY', 45),
 ];

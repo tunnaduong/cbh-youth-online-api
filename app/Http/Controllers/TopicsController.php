@@ -1706,6 +1706,10 @@ class TopicsController extends Controller
     // approved, public/followers-only, non-anonymous posts).
     if (($moderationOutcome['action'] ?? '') !== 'pending') {
       NotificationService::notifyFollowersNewPost($topic);
+
+      // Yoyo AI's first comment (praise + a gentle suggestion). A post held
+      // for review gets it when an admin approves it (ModerationController).
+      \App\Jobs\GeneratePostPraiseComment::dispatchFor($topic->fresh() ?? $topic);
     }
 
     // Debug: Log the created topic

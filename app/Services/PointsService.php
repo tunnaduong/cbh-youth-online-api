@@ -244,6 +244,11 @@ class PointsService
    */
   public static function onCommentCreated($userId)
   {
+    // Yoyo AI comments under new posts (GeneratePostPraiseComment); it must
+    // not collect points or climb the rankings from that.
+    if (self::isAiAccount($userId)) {
+      return;
+    }
     self::addPoints($userId, 2, 'comment', 'Bình luận trên bài viết', null);
   }
 
@@ -255,6 +260,9 @@ class PointsService
    */
   public static function onCommentDeleted($userId)
   {
+    if (self::isAiAccount($userId)) {
+      return;
+    }
     self::deductPoints($userId, 2, 'comment', 'Xóa bình luận', null);
   }
 
@@ -586,5 +594,10 @@ class PointsService
 
       return $delta;
     });
+  }
+
+  private static function isAiAccount($userId): bool
+  {
+    return $userId !== null && AuthAccount::where('id', $userId)->where('is_ai', true)->exists();
   }
 }
