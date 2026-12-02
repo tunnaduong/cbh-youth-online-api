@@ -478,6 +478,9 @@ Route::prefix('v1.0')->group(function () {
       Route::post('conversations/{conversationId}/messages', [ChatController::class, 'sendMessage']);
       Route::post('conversations/{conversationId}/read', [ChatController::class, 'markAsRead']);
       Route::post('conversations/{conversationId}/delivered', [ChatController::class, 'markAsDelivered']);
+      Route::get('conversations/{conversationId}/settings', [ChatController::class, 'getConversationSettings']);
+      Route::put('conversations/{conversationId}/settings', [ChatController::class, 'updateConversationSettings']);
+      Route::delete('conversations/{conversationId}', [ChatController::class, 'deleteConversationForMe']);
       Route::delete('messages/{messageId}', [ChatController::class, 'deleteMessage']);
       Route::put('messages/{messageId}', [ChatController::class, 'editMessage']);
       Route::post('messages/{messageId}/recall', [ChatController::class, 'recallMessage']);

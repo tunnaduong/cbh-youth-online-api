@@ -12,6 +12,7 @@ use App\Events\MessageRecalled;
 use App\Events\MessageSent;
 use App\Models\AuthAccount;
 use App\Models\Conversation;
+use App\Models\ConversationUserSetting;
 use App\Models\Message;
 use App\Models\MessageReaction;
 use App\Models\NotificationSettings;
@@ -52,6 +53,15 @@ class ChatController extends Controller
     // conversation itself already hides it.
     $blockedEitherWayIds = UserBlocks::eitherWayIds((int) $user->id);
 
+    // The viewer's own list settings (pin / archive / mute / unread / delete
+    // for me), keyed by conversation id. Every chat comes back with its
+    // is_archived flag (other screens - forward, share, "message this user" -
+    // look conversations up in this list); ?archived=1 / ?archived=0 limits it
+    // to the archived / inbox ones.
+    ConversationUserSetting::ensureTable();
+    $listSettings = ConversationUserSetting::where('user_id', $user->id)->get()->keyBy('conversation_id');
+    $archivedView = request()->has('archived') ? request()->boolean('archived') : null;
+
     $conversations = Conversation::whereHas('participants', function ($query) use ($user) {
       $query->where('user_id', $user->id);
     })
@@ -69,7 +79,9 @@ class ChatController extends Controller
         return true;
       })
       ->values()  // Reset keys after filter
-      ->map(function ($conversation) use ($user, $blockedEitherWayIds) {
+      ->map(function ($conversation) use ($user, $blockedEitherWayIds, $listSettings) {
+        $setting = $listSettings->get($conversation->id);
+        $clearedAt = $setting?->cleared_at;
         // Private chats only ever show "the other person", so participants
         // there deliberately excludes you. Groups need the real member count
         // (including yourself) — otherwise it always reads one member short
@@ -79,6 +91,10 @@ class ChatController extends Controller
           : $conversation->participants->where('id', '!=', $user->id)->values();
 
         $previewMessage = $this->previewSafeLatestMessage($conversation, $blockedEitherWayIds);
+        // "Deleted for me": nothing from before the delete shows in the preview.
+        if ($previewMessage && $clearedAt && $previewMessage->created_at && $previewMessage->created_at->lte($clearedAt)) {
+          $previewMessage = null;
+        }
 
         return [
           'id' => $conversation->id,
@@ -124,7 +140,8 @@ class ChatController extends Controller
             'created_at' => $previewMessage->created_at ? $previewMessage->created_at->toISOString() : null,
             'created_at_human' => $previewMessage->created_at ? $previewMessage->created_at->diffForHumans() : null,
           ] : null,
-          'unread_count' => $conversation->unreadMessagesCount($user->id)
+          'unread_count' => $conversation->unreadMessagesCount($user->id, $clearedAt),
+          '_latest_at' => $conversation->latestMessage?->created_at,
         ];
       });
 
@@ -175,7 +192,8 @@ class ChatController extends Controller
             'created_at' => $publicPreviewMessage->created_at ? $publicPreviewMessage->created_at->toISOString() : null,
             'created_at_human' => $publicPreviewMessage->created_at ? $publicPreviewMessage->created_at->diffForHumans() : null,
           ] : null,
-          'unread_count' => $publicChat->unreadMessagesCount($user->id)
+          'unread_count' => $publicChat->unreadMessagesCount($user->id),
+          '_latest_at' => $publicChat->latestMessage?->created_at,
         ];
 
         // Prepend public chat to the beginning of the list
@@ -183,7 +201,275 @@ class ChatController extends Controller
       }
     }
 
+    $conversations = $this->applyListSettings($conversations, $listSettings, $archivedView);
+
     return response()->json($conversations->values());
+  }
+
+  /**
+   * Applies the viewer's list settings to the formatted conversations list:
+   * drops conversations deleted-for-me with nothing new since, optionally keeps
+   * only the archived (or only the non-archived) ones, adds the per-user flags, bumps
+   * "marked as unread" chats to an unread count of at least 1, and moves
+   * pinned chats to the top (most recently pinned first).
+   */
+  private function applyListSettings($conversations, $listSettings, ?bool $archivedView)
+  {
+    $result = $conversations
+      ->map(function ($item) use ($listSettings) {
+        $setting = $listSettings->get($item['id']);
+        $latestAt = $item['_latest_at'] ?? null;
+        unset($item['_latest_at']);
+
+        $isArchived = $setting ? $setting->isArchivedFor($latestAt) : false;
+        $isPinned = $setting && $setting->pinned_at !== null;
+        $isMuted = $setting ? $setting->isMuted() : false;
+        $markedUnread = $setting ? (bool) $setting->marked_unread : false;
+
+        $item['is_pinned'] = $isPinned;
+        $item['pinned_at'] = $isPinned ? $setting->pinned_at->toISOString() : null;
+        $item['is_archived'] = $isArchived;
+        $item['is_muted'] = $isMuted;
+        $item['muted_until'] = $isMuted ? $setting->muted_until->toISOString() : null;
+        $item['is_muted_forever'] = $isMuted && $setting->isMutedForever();
+        $item['is_marked_unread'] = $markedUnread;
+        if ($markedUnread && ($item['unread_count'] ?? 0) < 1) {
+          $item['unread_count'] = 1;
+        }
+
+        // Deleted for me and no new message since -> gone from the list.
+        $item['_hidden'] = $setting && $setting->cleared_at !== null && $item['latest_message'] === null;
+
+        return $item;
+      })
+      ->filter(fn($item) => !$item['_hidden'] && ($archivedView === null || $item['is_archived'] === $archivedView))
+      ->map(function ($item) {
+        unset($item['_hidden']);
+        return $item;
+      })
+      ->values();
+
+    // Stable sort: pinned first (newest pin first), the rest keep their order.
+    $pinned = $result->filter(fn($item) => $item['is_pinned'])
+      ->sortByDesc(fn($item) => $item['pinned_at'])
+      ->values();
+    $rest = $result->reject(fn($item) => $item['is_pinned'])->values();
+
+    return $pinned->concat($rest)->values();
+  }
+
+  /**
+   * Conversation the viewer may change their own list settings for: one they
+   * take part in, or the public chat.
+   */
+  private function conversationForListSettings($conversationId, $user): ?Conversation
+  {
+    $conversation = Conversation::find($conversationId);
+    if (!$conversation || !$conversation->isAccessibleBy($user->id)) {
+      return null;
+    }
+
+    return $conversation;
+  }
+
+  private function formatListSettings(?ConversationUserSetting $setting, Conversation $conversation): array
+  {
+    $latestAt = $conversation->latestMessage?->created_at;
+    $isMuted = $setting ? $setting->isMuted() : false;
+
+    return [
+      'conversation_id' => $conversation->id,
+      'is_pinned' => $setting && $setting->pinned_at !== null,
+      'pinned_at' => $setting?->pinned_at?->toISOString(),
+      'is_archived' => $setting ? $setting->isArchivedFor($latestAt) : false,
+      'is_muted' => $isMuted,
+      'muted_until' => $isMuted ? $setting->muted_until->toISOString() : null,
+      'is_muted_forever' => $isMuted && $setting->isMutedForever(),
+      'is_marked_unread' => $setting ? (bool) $setting->marked_unread : false,
+    ];
+  }
+
+  /**
+   * GET /chat/conversations/{id}/settings - the viewer's list settings.
+   */
+  public function getConversationSettings($conversationId)
+  {
+    ConversationUserSetting::ensureTable();
+    $user = Auth::user();
+    $conversation = $this->conversationForListSettings($conversationId, $user);
+    if (!$conversation) {
+      return response()->json(['message' => 'Không tìm thấy cuộc trò chuyện.'], 404);
+    }
+
+    $setting = ConversationUserSetting::where('conversation_id', $conversation->id)
+      ->where('user_id', $user->id)
+      ->first();
+
+    return response()->json($this->formatListSettings($setting, $conversation));
+  }
+
+  /**
+   * PUT /chat/conversations/{id}/settings - change the viewer's own list
+   * settings for one conversation. Every field is optional:
+   *   pinned: bool, archived: bool, unread: bool,
+   *   muted: bool + mute_minutes: int|null (null/absent = until turned back on).
+   */
+  public function updateConversationSettings(Request $request, $conversationId)
+  {
+    ConversationUserSetting::ensureTable();
+    $user = Auth::user();
+    $conversation = $this->conversationForListSettings($conversationId, $user);
+    if (!$conversation) {
+      return response()->json(['message' => 'Không tìm thấy cuộc trò chuyện.'], 404);
+    }
+
+    $validated = $request->validate([
+      'pinned' => 'sometimes|boolean',
+      'archived' => 'sometimes|boolean',
+      'unread' => 'sometimes|boolean',
+      'muted' => 'sometimes|boolean',
+      'mute_minutes' => 'nullable|integer|min:1|max:525600',
+    ]);
+
+    $setting = ConversationUserSetting::firstOrNew([
+      'conversation_id' => $conversation->id,
+      'user_id' => $user->id,
+    ]);
+
+    if (array_key_exists('pinned', $validated)) {
+      if ($validated['pinned']) {
+        $pinnedCount = ConversationUserSetting::where('user_id', $user->id)
+          ->whereNotNull('pinned_at')
+          ->where('conversation_id', '!=', $conversation->id)
+          ->count();
+        if (!$setting->pinned_at && $pinnedCount >= 10) {
+          return response()->json(['message' => 'Bạn chỉ có thể ghim tối đa 10 cuộc trò chuyện.', 'code' => 'pin_limit'], 422);
+        }
+        $setting->pinned_at = $setting->pinned_at ?? now();
+        // A pinned chat lives in the inbox.
+        $setting->archived_at = null;
+      } else {
+        $setting->pinned_at = null;
+      }
+    }
+
+    if (array_key_exists('archived', $validated)) {
+      if ($validated['archived']) {
+        $setting->archived_at = now();
+        $setting->pinned_at = null;
+      } else {
+        $setting->archived_at = null;
+      }
+    }
+
+    if (array_key_exists('unread', $validated)) {
+      $setting->marked_unread = (bool) $validated['unread'];
+      if (!$validated['unread']) {
+        $this->markReadForViewer($conversation, $user);
+      }
+    }
+
+    if (array_key_exists('muted', $validated)) {
+      if ($validated['muted']) {
+        $minutes = $validated['mute_minutes'] ?? null;
+        $setting->muted_until = $minutes
+          ? now()->addMinutes((int) $minutes)
+          : Carbon::parse(ConversationUserSetting::MUTED_FOREVER);
+      } else {
+        $setting->muted_until = null;
+      }
+    }
+
+    $setting->save();
+
+    return response()->json($this->formatListSettings($setting, $conversation));
+  }
+
+  /**
+   * DELETE /chat/conversations/{id} - "delete for me": hides the whole
+   * history from the viewer (the others keep theirs) and drops the chat from
+   * the list until someone sends a new message. Not for the public chat.
+   */
+  public function deleteConversationForMe($conversationId)
+  {
+    ConversationUserSetting::ensureTable();
+    $user = Auth::user();
+    $conversation = Conversation::find($conversationId);
+    if (!$conversation || !$conversation->hasParticipant($user->id)) {
+      return response()->json(['message' => 'Không tìm thấy cuộc trò chuyện.'], 404);
+    }
+    if ($conversation->is_public) {
+      return response()->json(['message' => 'Không thể xóa nhóm chat chung.'], 422);
+    }
+
+    $setting = ConversationUserSetting::firstOrNew([
+      'conversation_id' => $conversation->id,
+      'user_id' => $user->id,
+    ]);
+    $setting->cleared_at = now();
+    $setting->pinned_at = null;
+    $setting->archived_at = null;
+    $setting->marked_unread = false;
+    $setting->save();
+
+    $conversation->participants()
+      ->where('user_id', $user->id)
+      ->update(['last_read_at' => now()]);
+
+    return response()->json(['message' => 'Đã xóa cuộc trò chuyện.']);
+  }
+
+  /**
+   * Moves the viewer's own read bookmark (and, with read receipts on, marks
+   * the others' messages read) - shared by "mark as read" from the list.
+   */
+  private function markReadForViewer(Conversation $conversation, $user): void
+  {
+    if (!$conversation->hasParticipant($user->id)) {
+      return;
+    }
+
+    $conversation
+      ->participants()
+      ->where('user_id', $user->id)
+      ->update(['last_read_at' => now()]);
+
+    $settings = NotificationSettings::where('user_id', $user->id)->first();
+    $readReceiptsEnabled = $settings ? ($settings->chat_read_receipts ?? true) : true;
+    if ($readReceiptsEnabled) {
+      $updated = $conversation
+        ->messages()
+        ->where('user_id', '!=', $user->id)
+        ->whereNull('read_at')
+        ->update(['read_at' => now()]);
+      if ($updated > 0) {
+        broadcast(new MessageRead($conversation->id, $user->id))->toOthers();
+      }
+    }
+  }
+
+  /**
+   * Clears "mark as unread" once the viewer actually opens / reads the chat.
+   */
+  private function clearMarkedUnread(int $conversationId, int $userId): void
+  {
+    ConversationUserSetting::ensureTable();
+    ConversationUserSetting::where('conversation_id', $conversationId)
+      ->where('user_id', $userId)
+      ->where('marked_unread', true)
+      ->update(['marked_unread' => false]);
+  }
+
+  /**
+   * When the viewer deleted this conversation for themselves, the moment they
+   * did (messages up to it are hidden from them), else null.
+   */
+  private function clearedAtFor(int $conversationId, int $userId)
+  {
+    ConversationUserSetting::ensureTable();
+    return ConversationUserSetting::where('conversation_id', $conversationId)
+      ->where('user_id', $userId)
+      ->value('cleared_at');
   }
 
   /**
@@ -272,9 +558,18 @@ class ChatController extends Controller
     // For participant-restricted mention resolution (private/group, non-public)
     $participantIds = $isPublicChat ? null : $conversation->participants()->pluck('cyo_auth_accounts.id')->toArray();
 
+    $clearedAt = $this->clearedAtFor((int) $conversation->id, (int) $user->id);
+    $visibleMessages = function () use ($conversation, $user, $clearedAt) {
+      $query = $this->messagesWithoutBlockedSenders($conversation->messages(), (int) $user->id);
+      // "Deleted for me": the history before the delete is gone for this viewer.
+      if ($clearedAt) {
+        $query->where('created_at', '>', $clearedAt);
+      }
+      return $query;
+    };
+
     $perPage = 50;
-    $totalMessages = $this->messagesWithoutBlockedSenders($conversation->messages(), (int) $user->id)
-      ->count();
+    $totalMessages = $visibleMessages()->count();
     $lastPage = (int) max(1, ceil($totalMessages / $perPage));
     $page = (int) request()->get('page', 1);
     $page = max(1, min($page, $lastPage));
@@ -283,7 +578,7 @@ class ChatController extends Controller
     $offset = max(0, $totalMessages - ($page * $perPage));
     $limit = max(0, min($perPage, $totalMessages - (($page - 1) * $perPage)));
 
-    $rawMessages = $this->messagesWithoutBlockedSenders($conversation->messages(), (int) $user->id)
+    $rawMessages = $visibleMessages()
       ->with(['user.profile', 'reactions.user.profile', 'replyTo.user.profile'])
       ->orderBy('created_at', 'asc')
       ->skip($offset)
@@ -436,6 +731,7 @@ class ChatController extends Controller
       ->participants()
       ->where('user_id', $user->id)
       ->update(['last_read_at' => now()]);
+    $this->clearMarkedUnread((int) $conversation->id, (int) $user->id);
 
     return response()->json($paginationData);
   }
@@ -499,6 +795,10 @@ class ChatController extends Controller
       ->where('is_recalled', false);
     if ($user) {
       $baseQuery = $this->messagesWithoutBlockedSenders($baseQuery, (int) $user->id);
+      $clearedAt = $this->clearedAtFor((int) $conversation->id, (int) $user->id);
+      if ($clearedAt) {
+        $baseQuery->where('created_at', '>', $clearedAt);
+      }
     }
 
     if ($type === 'link') {
@@ -1272,6 +1572,7 @@ TEXT;
       ->participants()
       ->where('user_id', $user->id)
       ->update(['last_read_at' => now()]);
+    $this->clearMarkedUnread((int) $conversation->id, (int) $user->id);
 
     if ($readReceiptsEnabled) {
       // Mark messages as read

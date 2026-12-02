@@ -261,7 +261,7 @@ class Conversation extends Model
      * @param  int  $userId
      * @return int
      */
-    public function unreadMessagesCount($userId): int
+    public function unreadMessagesCount($userId, $since = null): int
     {
         $participant = $this->participants()
             ->where('user_id', $userId)
@@ -272,6 +272,11 @@ class Conversation extends Model
         }
 
         $lastRead = $participant->pivot->last_read_at;
+        // "Deleted for me" (ConversationUserSetting::cleared_at): nothing
+        // before it counts as unread either.
+        if ($since && (!$lastRead || \Illuminate\Support\Carbon::parse($since)->gt(\Illuminate\Support\Carbon::parse($lastRead)))) {
+            $lastRead = $since;
+        }
 
         return $this->messages()
             // "!= $userId" alone evaluates to NULL (not true) in SQL for a

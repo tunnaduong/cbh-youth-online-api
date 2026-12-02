@@ -345,6 +345,12 @@ class PushNotificationService
         ->values()
         ->all();
 
+      // Participants who muted this conversation ("Tắt thông báo" on the chat list).
+      $mutedIds = \App\Models\ConversationUserSetting::mutedUserIds(
+        (int) $conversation->id,
+        $participants->pluck('id')->map(fn($id) => (int) $id)->all()
+      );
+
       $sentCount = 0;
 
       foreach ($participants as $participant) {
@@ -354,6 +360,10 @@ class PushNotificationService
         }
 
         if (in_array($participant->id, $blockedEitherWay, true)) {
+          continue;
+        }
+
+        if (in_array((int) $participant->id, $mutedIds, true)) {
           continue;
         }
 
