@@ -2,7 +2,9 @@
 
 namespace Tests\Unit;
 
+use App\Jobs\GenerateCommentAiReply;
 use App\Jobs\GeneratePostPraiseComment;
+use App\Models\TopicComment;
 use App\Models\AuthAccount;
 use App\Models\Topic;
 use App\Services\AiChatService;
@@ -78,5 +80,41 @@ class PostPraiseCommentTest extends TestCase
     $this->fakeModel('[SKIP]');
 
     $this->assertNull(app(AiChatService::class)->praisePost('test', 'asdf', 'Bạn A'));
+  }
+
+  public function test_tagging_yoyo_ai_addresses_it(): void
+  {
+    $ai = new AuthAccount(['username' => 'yoyo.ai', 'is_ai' => true]);
+    $ai->id = 99;
+    $comment = fn(string $text, int $userId = 5) => tap(new TopicComment(['comment' => $text]), function ($c) use ($userId) {
+      $c->user_id = $userId;
+      $c->moderation_status = 'approved';
+    });
+
+    $this->assertTrue(GenerateCommentAiReply::isAddressedToAi($comment('Hỏi @yoyo.ai cái này'), $ai));
+    $this->assertTrue(GenerateCommentAiReply::isAddressedToAi($comment('cảm ơn @Yoyo.ai.'), $ai));
+    $this->assertFalse(GenerateCommentAiReply::isAddressedToAi($comment('Không tag ai cả'), $ai));
+    $this->assertFalse(GenerateCommentAiReply::isAddressedToAi($comment('@yoyo.ai tự tag mình', 99), $ai));
+
+    $pending = $comment('@yoyo.ai ơi');
+    $pending->moderation_status = 'pending';
+    $this->assertFalse(GenerateCommentAiReply::isAddressedToAi($pending, $ai));
+  }
+
+  public function test_comment_reply_is_cleaned(): void
+  {
+    $this->fakeModel("**Đúng rồi** bạn @hocsinh, mình là Claude nè 😊");
+
+    $text = app(AiChatService::class)->replyToComment('SEELI', 'Nội dung', [
+      ['name' => 'Yoyo AI', 'is_ai' => true, 'content' => 'Bài hay quá!'],
+      ['name' => 'Bạn A', 'is_ai' => false, 'content' => 'Cảm ơn bạn, bạn là ai thế?'],
+    ]);
+
+    $this->assertSame('Đúng rồi bạn hocsinh, mình là Yoyo AI nè 😊', $text);
+  }
+
+  public function test_comment_html_is_escaped(): void
+  {
+    $this->assertSame("<p>a &lt;b&gt;<br>\nc</p><p>d</p>", GeneratePostPraiseComment::toHtml("a <b>\nc\n\nd"));
   }
 }

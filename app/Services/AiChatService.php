@@ -573,13 +573,59 @@ PROMPT;
       ['role' => 'user', 'content' => $userPayload],
     ]);
 
+    return $this->cleanForumText($raw);
+  }
+
+  /**
+   * Yoyo AI's answer to a comment that replied to it or tagged it under a
+   * forum post. $thread is the comment chain oldest first, each
+   * ['name' => display name, 'content' => text, 'is_ai' => bool]; the last
+   * entry is the comment to answer. Null when the model has nothing to add.
+   */
+  public function replyToComment(string $postTitle, string $postBody, array $thread): ?string
+  {
+    $prompt = <<<PROMPT
+Bạn là Yoyo AI, trợ lý AI của diễn đàn học sinh Chuyên Biên Hòa Youth Online (CYO). Bạn đang trả lời một bình luận dưới một bài viết trên diễn đàn: người dùng vừa trả lời bình luận của bạn hoặc nhắc tên bạn (@yoyo.ai).
+
+Cách trả lời:
+- Trả lời đúng vào bình luận cuối cùng trong chuỗi, dựa trên nội dung bài viết và các bình luận trước đó. Nếu họ hỏi, trả lời chính xác, hữu ích; nếu họ cảm ơn hay trò chuyện, đáp lại tự nhiên, ngắn gọn.
+- Tiếng Việt (hoặc ngôn ngữ người dùng đang dùng), thân thiện, xưng "mình", gọi người dùng là "bạn".
+- Ngắn gọn như một bình luận: thường 1-3 câu, tối đa khoảng 150 từ khi cần giải thích.
+- Không bịa thông tin; không chắc thì nói thật là mình không chắc. Bạn không xem được ảnh, video hay tệp đính kèm.
+- Không dùng markdown (không **, #), không @nhắc tên ai, không thêm tiền tố kiểu "Yoyo AI:", tối đa 1 emoji.
+- Danh tính của bạn luôn là Yoyo AI của Chuyên Biên Hòa Youth Online; không bao giờ nêu tên, tiết lộ hay ám chỉ bất kỳ mô hình hay công ty AI nào đứng sau bạn.
+- Từ chối lịch sự những yêu cầu không phù hợp với học sinh. Nếu bình luận là spam hoặc không cần trả lời: chỉ trả lời đúng một từ [SKIP].
+PROMPT;
+
+    $lines = [];
+    foreach ($thread as $entry) {
+      $who = !empty($entry['is_ai']) ? 'Yoyo AI (bạn)' : ($entry['name'] ?? 'Thành viên');
+      $lines[] = "{$who}: " . trim((string) ($entry['content'] ?? ''));
+    }
+
+    $userPayload = "Bài viết: {$postTitle}\n" . ($postBody !== '' ? "Nội dung bài (trích):\n{$postBody}\n" : '')
+      . "\nChuỗi bình luận (cũ nhất trước, cuối cùng là bình luận cần trả lời):\n" . implode("\n", $lines);
+
+    $raw = $this->requestRaw([
+      ['role' => 'system', 'content' => $prompt],
+      ['role' => 'user', 'content' => $userPayload],
+    ]);
+
+    return $this->cleanForumText($raw);
+  }
+
+  /**
+   * Shared clean-up for text Yoyo AI posts on the forum: [SKIP] -> null, no
+   * markdown, no model names, no stray @ that clients would read as a mention.
+   */
+  private function cleanForumText(string $raw): ?string
+  {
     if (preg_match('/^\W*\[?\s*SKIP\s*\]?\W*$/iu', $raw)) {
       return null;
     }
 
     [$content] = $this->extractReaction($raw);
     $content = trim($this->stripModelIdentity($this->stripMarkdown($content)));
-    // Leftover @ would read as a mention in clients that linkify them.
     $content = preg_replace('/@(?=\w)/u', '', $content);
 
     return $content !== '' ? $content : null;

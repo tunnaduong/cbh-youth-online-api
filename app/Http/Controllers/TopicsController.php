@@ -2416,6 +2416,11 @@ class TopicsController extends Controller
       $commentModerationOutcome = ['action' => 'approved', 'message' => null];
     }
 
+    // A reply to Yoyo AI or a comment tagging it gets an answer from it.
+    if (($commentModerationOutcome['action'] ?? '') === 'approved') {
+      \App\Jobs\GenerateCommentAiReply::dispatchFor($comment->fresh() ?? $comment);
+    }
+
     // Load the comment's author profile details
     $author = $comment->user()->with('profile')->first();
 
@@ -2998,7 +3003,8 @@ class TopicsController extends Controller
 
     $users = AuthAccount::query()
       ->when($currentUserId, fn($q) => $q->where('id', '!=', $currentUserId))
-      ->where('is_ai', false)
+      // Yoyo AI is listed too: tagging it in a comment gets an answer
+      // (GenerateCommentAiReply).
       ->notBlockedWithViewer()
       ->where(function ($q) use ($query) {
         $q->whereRaw('LOWER(username) LIKE ?', ['%' . strtolower($query) . '%'])

@@ -155,7 +155,7 @@ class GeneratePostPraiseComment implements ShouldQueue
    * Plain text -> paragraphs, escaped: the model's words never reach the page
    * as markup.
    */
-  private static function toHtml(string $text): string
+  public static function toHtml(string $text): string
   {
     $paragraphs = preg_split('/\n\s*\n/u', trim($text)) ?: [];
 

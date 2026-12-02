@@ -150,6 +150,7 @@ class ModerationController extends Controller
             if ($comment = TopicComment::find($entry->content_id)) {
                 ContentModerationService::sendApprovedEmail($comment, 'comment');
                 ContentModerationService::notifyAuthorApproved($comment, 'comment');
+                \App\Jobs\GenerateCommentAiReply::dispatchFor($comment);
             }
         } elseif ($entry->content_type === 'story') {
             if ($story = Story::find($entry->content_id)) {
