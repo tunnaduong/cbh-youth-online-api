@@ -561,6 +561,8 @@ class UserController extends Controller
         'hide_email' => $isOwnProfile ? (bool) ($user->profile->hide_email ?? false) : null,
         'verified' => $user->profile->verified == 1 ? true : false,
         'role' => $user->role ?? null,
+        // Yoyo AI's account: clients draw an [AI] badge after its name.
+        'is_ai' => (bool) $user->is_ai,
         'last_username_change' => $user->profile->last_username_change ?? null,
         'joined_at' => $user->created_at->translatedFormat('\T\h\á\n\g m Y'),
         'theme' =>ProfileThemeService::forDisplay($user),
