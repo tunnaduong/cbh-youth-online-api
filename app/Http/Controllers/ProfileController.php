@@ -111,6 +111,7 @@ class ProfileController extends Controller
         'cover_photo_url' => $user->profile->cover_photo ? $user->coverUrl() : null,
         'joined_at' => ucfirst($user->created_at->translatedFormat('F Y')),
         'location' => $user->profile->location ?? null,
+        'class_name' => $user->profile->class_name ?? null,
         'posts' => $this->getUserPosts($user, $username),
         'verified' => $user->profile->verified ?? 0,
         'member_tier' => $user->getMemberTier(),
