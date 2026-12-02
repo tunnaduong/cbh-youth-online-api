@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * A bug report or suggestion sent from the in-app feedback form (web, iOS,
@@ -19,6 +20,9 @@ use Illuminate\Database\Eloquent\Model;
  * @property string|null $ota_version
  * @property string|null $device_info
  * @property string|null $page_url
+ * @property string|null $ip_address
+ * @property string|null $user_agent
+ * @property array|null $client_meta
  * @property string $status new | in_progress | resolved | closed
  * @property string|null $admin_notes
  * @property int|null $reviewed_by
@@ -31,6 +35,8 @@ class Feedback extends Model
   public const TYPES = ['bug', 'suggestion', 'other'];
   public const PLATFORMS = ['web', 'ios', 'android'];
   public const STATUSES = ['new', 'in_progress', 'resolved', 'closed'];
+
+  private static ?bool $telemetryColumnsAvailable = null;
 
   protected $fillable = [
     'user_id',
@@ -48,14 +54,35 @@ class Feedback extends Model
     'reviewed_by',
     'reviewed_at',
     'ip_address',
+    'user_agent',
+    'client_meta',
   ];
 
-  protected $hidden = ['ip_address'];
+  protected $hidden = ['ip_address', 'user_agent', 'client_meta'];
 
   protected $casts = [
     'image_urls' => 'array',
     'reviewed_at' => 'datetime',
+    'client_meta' => 'array',
   ];
+
+  public static function hasTelemetryColumns(): bool
+  {
+    if (self::$telemetryColumnsAvailable === true) {
+      return true;
+    }
+
+    try {
+      if (Schema::hasColumn('cyo_feedback', 'user_agent')) {
+        self::$telemetryColumnsAvailable = true;
+        return true;
+      }
+    } catch (\Throwable $e) {
+      // Pre-migration or unavailable DB connection: skip new telemetry columns.
+    }
+
+    return false;
+  }
 
   public function user()
   {

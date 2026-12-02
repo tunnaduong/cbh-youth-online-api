@@ -5,7 +5,7 @@ namespace App\Http\Controllers;
 use App\Mail\ConfessionReceivedMail;
 use App\Models\AuthAccount;
 use App\Models\Confession;
-use App\Services\DeviceSessionService;
+use App\Services\ClientTelemetryService;
 use App\Services\FacebookPageService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -24,6 +24,12 @@ use Illuminate\Validation\Rule;
  */
 class ConfessionController extends Controller
 {
+  private const ADMIN_RELATIONS = [
+    'user:id,username,email',
+    'user.profile:id,auth_account_id,profile_name',
+    'reviewer:id,username',
+  ];
+
   public function __construct(private FacebookPageService $facebook)
   {
   }
@@ -75,32 +81,43 @@ class ConfessionController extends Controller
 
     $alias = isset($validated['author_alias']) ? trim($validated['author_alias']) : '';
 
-    $ipAddress = $this->resolveClientIp($request);
-    $userAgent = $request->userAgent() ? Str::limit((string) $request->userAgent(), 2000, '') : null;
-    $deviceHeaders = DeviceSessionService::detailsFromRequest($request);
-    $deviceInfo = $this->buildDeviceInfoSummary($validated['device_info'] ?? null, $deviceHeaders, $userAgent);
-    $clientMeta = $this->buildClientMeta($request, $user, $deviceHeaders, $request->input('client_meta'));
+    $telemetry = ClientTelemetryService::capture(
+      $request,
+      $user instanceof AuthAccount ? $user : null,
+      $request->input('client_meta'),
+      $validated['device_info'] ?? null,
+      $validated['platform'] ?? null
+    );
+    $ipAddress = $telemetry['ip_address'];
 
     // Hash the IP with the app key for anti-spam indexing alongside raw admin logging.
     $ipHash = $ipAddress
       ? hash_hmac('sha256', $ipAddress, (string) config('app.key'))
       : null;
 
-    $confession = Confession::create([
+    $trimmedContent = trim($validated['content']);
+
+    $attributes = [
       'user_id' => $user?->id,
       'category' => $validated['category'] ?? 'confession',
-      'content' => trim($validated['content']),
+      'content' => $trimmedContent,
       'image_urls' => $imageUrls ?: null,
       'author_alias' => $alias !== '' ? $alias : null,
       'agreed_rules' => true,
       'status' => 'pending',
-      'platform' => $validated['platform'] ?? ($deviceHeaders['platform'] ?? 'web'),
+      'platform' => $telemetry['platform'] ?? 'web',
       'ip_hash' => $ipHash,
-      'ip_address' => $ipAddress ? Str::limit($ipAddress, 45, '') : null,
-      'user_agent' => $userAgent,
-      'device_info' => $deviceInfo,
-      'client_meta' => $clientMeta ?: null,
-    ]);
+      'ip_address' => $ipAddress,
+      'user_agent' => $telemetry['user_agent'],
+      'device_info' => $telemetry['device_info'],
+      'client_meta' => $telemetry['client_meta'],
+    ];
+
+    if (Confession::hasOriginalContentColumn()) {
+      $attributes['original_content'] = $trimmedContent;
+    }
+
+    $confession = Confession::create($attributes);
 
     $this->notifyAdmins($confession);
 
@@ -112,90 +129,6 @@ class ConfessionController extends Controller
         'created_at' => $confession->created_at,
       ],
     ], 201);
-  }
-
-  private function resolveClientIp(Request $request): ?string
-  {
-    $cfIp = trim((string) $request->header('CF-Connecting-IP', ''));
-    if ($cfIp !== '' && filter_var($cfIp, FILTER_VALIDATE_IP)) {
-      return $cfIp;
-    }
-    $ip = trim((string) ($request->ip() ?? ''));
-    return $ip !== '' ? $ip : null;
-  }
-
-  private function buildDeviceInfoSummary(?string $rawDeviceInfo, array $deviceHeaders, ?string $userAgent): ?string
-  {
-    $trimmed = trim((string) ($rawDeviceInfo ?? ''));
-    if ($trimmed !== '') {
-      return Str::limit($trimmed, 500, '');
-    }
-
-    $parts = array_filter([
-      $deviceHeaders['device_model'] ?? null,
-      $deviceHeaders['device_name'] ?? null,
-      $deviceHeaders['platform'] ?? null,
-      isset($deviceHeaders['app_version']) ? 'v' . $deviceHeaders['app_version'] : null,
-    ]);
-
-    if (!empty($parts)) {
-      return Str::limit(implode(' | ', $parts), 500, '');
-    }
-
-    return $userAgent ? Str::limit($userAgent, 500, '') : null;
-  }
-
-  private function buildClientMeta(Request $request, ?AuthAccount $user, array $deviceHeaders, mixed $rawClientMeta): array
-  {
-    $clientData = null;
-    if (is_array($rawClientMeta)) {
-      $clientData = $rawClientMeta;
-    } elseif (is_string($rawClientMeta)) {
-      $trimmed = trim($rawClientMeta);
-      if ($trimmed !== '' && strlen($trimmed) <= 16384) {
-        $decoded = json_decode($trimmed, true);
-        if (is_array($decoded)) {
-          $clientData = $decoded;
-        }
-      }
-    }
-
-    $serverMeta = array_filter([
-      'ip' => $this->resolveClientIp($request),
-      'remote_addr' => $request->server('REMOTE_ADDR'),
-      'cf_connecting_ip' => $request->header('CF-Connecting-IP'),
-      'x_forwarded_for' => $request->header('X-Forwarded-For'),
-      'x_real_ip' => $request->header('X-Real-IP'),
-      'cf_ipcountry' => $request->header('CF-IPCountry'),
-      'user_agent' => $request->userAgent(),
-      'accept_language' => $request->header('Accept-Language'),
-      'referer' => $request->header('Referer'),
-      'origin' => $request->header('Origin'),
-      'sec_ch_ua' => $request->header('Sec-CH-UA'),
-      'sec_ch_ua_platform' => $request->header('Sec-CH-UA-Platform'),
-      'sec_ch_ua_mobile' => $request->header('Sec-CH-UA-Mobile'),
-      'x_from_frontend' => $request->header('X-From-Frontend'),
-      'device_headers' => !empty($deviceHeaders) ? $deviceHeaders : null,
-    ], fn($v) => $v !== null && $v !== '');
-
-    $authMeta = null;
-    if ($user) {
-      $token = $user->currentAccessToken();
-      $authMeta = array_filter([
-        'user_id' => $user->id,
-        'username' => $user->username,
-        'email' => $user->email,
-        'role' => $user->role,
-        'token_id' => $token?->id,
-        'token_name' => $token?->name,
-      ], fn($v) => $v !== null && $v !== '');
-    }
-
-    return array_filter([
-      'auth' => $authMeta,
-      'client' => !empty($clientData) ? $clientData : null,
-      'server' => !empty($serverMeta) ? $serverMeta : null,
-    ], fn($v) => $v !== null);
   }
 
   /**
@@ -229,7 +162,7 @@ class ConfessionController extends Controller
    */
   public function adminIndex(Request $request)
   {
-    $query = Confession::with(['user:id,username,email', 'reviewer:id,username']);
+    $query = Confession::with(self::ADMIN_RELATIONS);
 
     if ($request->input('status') === 'scheduled') {
       $query->orderBy('scheduled_at')->orderBy('id');
@@ -255,11 +188,22 @@ class ConfessionController extends Controller
           ->orWhere('ip_address', 'like', $term)
           ->orWhere('device_info', 'like', $term)
           ->orWhere('user_agent', 'like', $term)
-          ->orWhereHas('user', fn($u) => $u->where('username', 'like', $term));
+          ->orWhere('client_meta', 'like', $term)
+          ->orWhereHas('user', function ($u) use ($term) {
+            $u->where('username', 'like', $term)
+              ->orWhere('email', 'like', $term)
+              ->orWhereHas('profile', fn($p) => $p->where('profile_name', 'like', $term));
+          });
+
+        if (Confession::hasOriginalContentColumn()) {
+          $q->orWhere('original_content', 'like', $term);
+        }
 
         if ($digits !== '') {
           $num = (int) $digits;
-          $q->orWhere('cfs_number', $num)->orWhere('id', $num);
+          $q->orWhere('cfs_number', $num)
+            ->orWhere('id', $num)
+            ->orWhere('user_id', $num);
         }
       });
     }
@@ -348,6 +292,14 @@ class ConfessionController extends Controller
         }
       }
 
+      if (
+        Confession::hasOriginalContentColumn() &&
+        array_key_exists('content', $validated) &&
+        $locked->original_content === null
+      ) {
+        $data['original_content'] = $locked->content;
+      }
+
       if (array_key_exists('author_alias', $validated)) {
         $alias = trim((string) ($validated['author_alias'] ?? ''));
         $data['author_alias'] = $alias !== '' ? $alias : null;
@@ -387,7 +339,7 @@ class ConfessionController extends Controller
 
       $locked->update($data);
 
-      return $locked->fresh(['user:id,username,email', 'reviewer:id,username']);
+      return $locked->fresh(self::ADMIN_RELATIONS);
     });
 
     return response()->json([
@@ -445,7 +397,7 @@ class ConfessionController extends Controller
         'reviewed_at' => now(),
       ]);
 
-      return $locked->fresh(['user:id,username,email', 'reviewer:id,username']);
+      return $locked->fresh(self::ADMIN_RELATIONS);
     });
 
     if ($mode === 'schedule') {
@@ -502,7 +454,7 @@ class ConfessionController extends Controller
       $locked->reviewed_by = $request->user()->id;
       $locked->reviewed_at = now();
       $locked->save();
-      return $locked->fresh(['user:id,username,email', 'reviewer:id,username']);
+      return $locked->fresh(self::ADMIN_RELATIONS);
     });
 
     return $this->executeFacebookPublish($confession, $includeAlias, $request->user()->id);
@@ -633,7 +585,7 @@ class ConfessionController extends Controller
       return response()->json([
         'message' => "Đã đăng #CBHCFS{$confession->cfs_number} lên fanpage Facebook!",
         'published' => true,
-        'confession' => $confession->fresh(['user:id,username,email', 'reviewer:id,username']),
+        'confession' => $confession->fresh(self::ADMIN_RELATIONS),
       ]);
     } catch (\Throwable $e) {
       $errorMsg = mb_substr($e->getMessage(), 0, 2000);
@@ -646,7 +598,7 @@ class ConfessionController extends Controller
         'message' => "Đã duyệt #CBHCFS{$confession->cfs_number}, nhưng đăng Facebook thất bại: {$errorMsg}",
         'published' => false,
         'publish_error' => $errorMsg,
-        'confession' => $confession->fresh(['user:id,username,email', 'reviewer:id,username']),
+        'confession' => $confession->fresh(self::ADMIN_RELATIONS),
       ], 200);
     }
   }

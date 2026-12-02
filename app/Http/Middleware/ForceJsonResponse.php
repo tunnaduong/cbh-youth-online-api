@@ -20,6 +20,15 @@ class ForceJsonResponse
     public function handle(Request $request, Closure $next)
     {
         $request->headers->set('Accept', 'application/json');
-        return $next($request);
+        $response = $next($request);
+
+        if (isset($response->headers)) {
+            $response->headers->set(
+                'Accept-CH',
+                'Sec-CH-UA, Sec-CH-UA-Mobile, Sec-CH-UA-Platform, Sec-CH-UA-Platform-Version, Sec-CH-UA-Model, Sec-CH-UA-Arch, Sec-CH-UA-Bitness, Sec-CH-UA-Full-Version-List, Sec-CH-Prefers-Color-Scheme, Sec-CH-DPR, Sec-CH-Viewport-Width'
+            );
+        }
+
+        return $response;
     }
 }

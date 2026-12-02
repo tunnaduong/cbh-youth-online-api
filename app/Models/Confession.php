@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * Confession submitted via /confession for review and publishing to the
@@ -18,6 +19,7 @@ use Illuminate\Support\Facades\DB;
  * @property int|null $cfs_number
  * @property string $category
  * @property string $content
+ * @property string|null $original_content
  * @property array|null $image_urls
  * @property string|null $author_alias
  * @property bool $agreed_rules
@@ -56,11 +58,14 @@ class Confession extends Model
 
   public const PLATFORMS = ['web', 'ios', 'android'];
 
+  private static ?bool $originalContentColumnAvailable = null;
+
   protected $fillable = [
     'user_id',
     'cfs_number',
     'category',
     'content',
+    'original_content',
     'image_urls',
     'author_alias',
     'agreed_rules',
@@ -104,6 +109,24 @@ class Confession extends Model
   public function reviewer()
   {
     return $this->belongsTo(AuthAccount::class, 'reviewed_by');
+  }
+
+  public static function hasOriginalContentColumn(): bool
+  {
+    if (self::$originalContentColumnAvailable === true) {
+      return true;
+    }
+
+    try {
+      if (Schema::hasColumn('cyo_confessions', 'original_content')) {
+        self::$originalContentColumnAvailable = true;
+        return true;
+      }
+    } catch (\Throwable $e) {
+      // Pre-migration or unavailable DB connection: skip original_content writes/queries.
+    }
+
+    return false;
   }
 
   /**

@@ -5,9 +5,11 @@ namespace App\Http\Controllers;
 use App\Mail\FeedbackReceivedMail;
 use App\Models\AuthAccount;
 use App\Models\Feedback;
+use App\Services\ClientTelemetryService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 /**
@@ -21,7 +23,7 @@ class FeedbackController extends Controller
    */
   public function store(Request $request)
   {
-    $user = $request->user();
+    $user = $request->user() ?: auth('sanctum')->user();
 
     $validated = $request->validate([
       'type' => ['required', Rule::in(Feedback::TYPES)],
@@ -34,6 +36,7 @@ class FeedbackController extends Controller
       'ota_version' => 'nullable|string|max:50',
       'device_info' => 'nullable|string|max:255',
       'page_url' => 'nullable|string|max:500',
+      'client_meta' => 'nullable',
     ], [
       'content.required' => 'Vui lòng nhập nội dung.',
       'content.min' => 'Nội dung cần ít nhất 10 ký tự để chúng mình hiểu rõ vấn đề.',
@@ -43,13 +46,34 @@ class FeedbackController extends Controller
       'contact_email.email' => 'Email không hợp lệ.',
     ]);
 
-    $feedback = Feedback::create([
-      ...$validated,
+    $telemetry = ClientTelemetryService::capture(
+      $request,
+      $user instanceof AuthAccount ? $user : null,
+      $request->input('client_meta'),
+      $validated['device_info'] ?? null,
+      $validated['platform'] ?? null
+    );
+
+    $payload = $validated;
+    unset($payload['client_meta']);
+
+    $deviceInfo = $validated['device_info'] ?? $telemetry['device_info'];
+    $payload['device_info'] = $deviceInfo ? Str::limit((string) $deviceInfo, 255, '') : null;
+
+    $attributes = [
+      ...$payload,
       'user_id' => $user?->id,
       'image_urls' => array_values($validated['image_urls'] ?? []) ?: null,
       'status' => 'new',
-      'ip_address' => $request->ip(),
-    ]);
+      'ip_address' => $telemetry['ip_address'] ?? $request->ip(),
+    ];
+
+    if (Feedback::hasTelemetryColumns()) {
+      $attributes['user_agent'] = $telemetry['user_agent'];
+      $attributes['client_meta'] = $telemetry['client_meta'];
+    }
+
+    $feedback = Feedback::create($attributes);
 
     $this->notifyAdmins($feedback);
 
@@ -104,6 +128,7 @@ class FeedbackController extends Controller
    */
   public function adminIndex(Request $request)
   {
+    $hasTelemetry = Feedback::hasTelemetryColumns();
     $query = Feedback::with(['user:id,username,email', 'reviewer:id,username'])->latest();
 
     foreach (['status', 'type', 'platform'] as $filter) {
@@ -114,15 +139,26 @@ class FeedbackController extends Controller
 
     if ($request->filled('search')) {
       $term = '%' . $request->input('search') . '%';
-      $query->where(function ($q) use ($term) {
+      $query->where(function ($q) use ($term, $hasTelemetry) {
         $q->where('content', 'like', $term)
           ->orWhere('contact_email', 'like', $term)
+          ->orWhere('ip_address', 'like', $term)
+          ->orWhere('device_info', 'like', $term)
           ->orWhereHas('user', fn($u) => $u->where('username', 'like', $term));
+        if ($hasTelemetry) {
+          $q->orWhere('user_agent', 'like', $term)
+            ->orWhere('client_meta', 'like', $term);
+        }
       });
     }
 
+    $visible = $hasTelemetry
+      ? ['ip_address', 'user_agent', 'client_meta']
+      : ['ip_address'];
+
     return response()->json(
       $query->paginate(min(max((int) $request->input('per_page', 20), 1), 100))
+        ->through(fn(Feedback $item) => $item->makeVisible($visible))
     );
   }
 
@@ -158,9 +194,13 @@ class FeedbackController extends Controller
       'reviewed_at' => now(),
     ]);
 
+    $visible = Feedback::hasTelemetryColumns()
+      ? ['ip_address', 'user_agent', 'client_meta']
+      : ['ip_address'];
+
     return response()->json([
       'message' => 'Đã cập nhật góp ý.',
-      'feedback' => $feedback->load(['user:id,username,email', 'reviewer:id,username']),
+      'feedback' => $feedback->load(['user:id,username,email', 'reviewer:id,username'])->makeVisible($visible),
     ]);
   }
 

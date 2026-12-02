@@ -2,9 +2,12 @@
 
 namespace App\Models;
 
+use App\Services\ClientTelemetryService;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 
 /**
  * One entry of the audit log (cyo_audit_logs): a change someone made, with
@@ -25,14 +28,49 @@ class AuditLog extends Model
   // Values that must never be copied into the log.
   private const SECRET_FIELDS = ['password', 'remember_token', 'two_factor_secret', 'two_factor_recovery_codes', 'provider_token'];
 
+  private static ?bool $telemetryColumnsAvailable = null;
+
   protected $table = 'cyo_audit_logs';
 
-  protected $fillable = ['user_id', 'actor_id', 'action_type', 'target_type', 'target_id', 'old_data', 'new_data', 'status'];
+  protected $fillable = [
+    'user_id',
+    'actor_id',
+    'action_type',
+    'target_type',
+    'target_id',
+    'old_data',
+    'new_data',
+    'status',
+    'ip_address',
+    'platform',
+    'user_agent',
+    'device_info',
+    'client_meta',
+  ];
 
   protected $casts = [
     'old_data' => 'array',
     'new_data' => 'array',
+    'client_meta' => 'array',
   ];
+
+  public static function hasTelemetryColumns(): bool
+  {
+    if (self::$telemetryColumnsAvailable === true) {
+      return true;
+    }
+
+    try {
+      if (Schema::hasColumn('cyo_audit_logs', 'ip_address')) {
+        self::$telemetryColumnsAvailable = true;
+        return true;
+      }
+    } catch (\Throwable $e) {
+      // Pre-migration or unavailable DB connection: skip telemetry columns.
+    }
+
+    return false;
+  }
 
   public function user()
   {
@@ -50,14 +88,14 @@ class AuditLog extends Model
    *
    * @param  string  $actionType  UPDATE_PROFILE, EDIT_POST, ADMIN_RESET_PASSWORD...
    * @param  int|null  $userId  the user the change concerns
-   * @param  array  $options  old, new, target_type, target_id, status, actor_id
+   * @param  array  $options  old, new, target_type, target_id, status, actor_id, request, client_meta, device_info, platform
    */
   public static function record(string $actionType, ?int $userId, array $options = []): ?self
   {
     try {
       $actorId = array_key_exists('actor_id', $options) ? $options['actor_id'] : Auth::id();
 
-      return self::create([
+      $attributes = [
         'user_id' => $userId,
         // Only stored when someone else acted on the user's data.
         'actor_id' => $actorId && (int) $actorId !== (int) $userId ? $actorId : null,
@@ -67,7 +105,36 @@ class AuditLog extends Model
         'old_data' => self::clean($options['old'] ?? null),
         'new_data' => self::clean($options['new'] ?? null),
         'status' => $options['status'] ?? self::STATUS_UPDATED,
-      ]);
+      ];
+
+      if (self::hasTelemetryColumns()) {
+        $request = $options['request'] ?? null;
+        if (!$request instanceof Request && (!app()->runningInConsole() || app()->runningUnitTests()) && app()->bound('request')) {
+          $candidate = request();
+          if ($candidate instanceof Request) {
+            $request = $candidate;
+          }
+        }
+
+        if ($request instanceof Request) {
+          $authUser = $request->user() ?: auth('sanctum')->user();
+          $telemetry = ClientTelemetryService::capture(
+            $request,
+            $authUser instanceof AuthAccount ? $authUser : null,
+            $options['client_meta'] ?? $request->input('client_meta'),
+            $options['device_info'] ?? $request->input('device_info'),
+            $options['platform'] ?? $request->input('platform')
+          );
+
+          $attributes['ip_address'] = $telemetry['ip_address'];
+          $attributes['platform'] = $telemetry['platform'];
+          $attributes['user_agent'] = $telemetry['user_agent'];
+          $attributes['device_info'] = $telemetry['device_info'];
+          $attributes['client_meta'] = $telemetry['client_meta'];
+        }
+      }
+
+      return self::create($attributes);
     } catch (\Throwable $e) {
       Log::warning('Could not write the audit log', ['action' => $actionType, 'error' => $e->getMessage()]);
 

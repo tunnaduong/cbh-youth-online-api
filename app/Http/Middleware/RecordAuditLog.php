@@ -59,6 +59,13 @@ class RecordAuditLog
     'POST password/reset' => 'RESET_PASSWORD',
   ];
 
+  // Logged even when submitted by a guest (optional.auth) so device/IP
+  // telemetry is recorded alongside signed-in actions.
+  private const GUEST_ROUTES = [
+    'POST confessions',
+    'POST feedback',
+  ];
+
   // Readable names for the common actions. Anything else is named from its
   // route: "DELETE shop/products/{id}" -> DELETE_SHOP_PRODUCTS.
   private const NAMES = [
@@ -115,11 +122,15 @@ class RecordAuditLog
     'POST study-materials/{id}/ratings' => 'RATE_STUDY_MATERIAL',
     'POST student-verification' => 'SUBMIT_STUDENT_VERIFICATION',
     'POST feedback' => 'REPORT_BUG',
+    'POST confessions' => 'SUBMIT_CONFESSION',
     'PUT notification-settings' => 'UPDATE_NOTIFICATION_SETTINGS',
   ];
 
   // Request fields that never go into the log.
   private const SECRET_KEYS = '/password|token|secret|code|otp|credential|verifier|signature|challenge|cvv|card/i';
+
+  // Telemetry fields stored in dedicated columns rather than duplicated in new_data.
+  private const TELEMETRY_KEYS = ['client_meta', 'device_info'];
 
   private const MAX_TEXT = 1000;
 
@@ -155,7 +166,7 @@ class RecordAuditLog
     $body = $this->responseData($response);
     $isAuthRoute = isset(self::AUTH_ROUTES[$key]);
 
-    $userId = Auth::id();
+    $userId = Auth::id() ?? $request->user()?->id ?? auth('sanctum')->id();
 
     if ($isAuthRoute) {
       // A login has no signed-in user yet: take it from the answer, or from
@@ -176,14 +187,15 @@ class RecordAuditLog
         ], fn($value) => $value !== null),
         'target_type' => 'account',
         'target_id' => $userId,
+        'request' => $request,
       ]);
 
       return;
     }
 
-    // Everything else: only what a signed-in user did, and only when it
-    // went through.
-    if (!$userId || !$ok) {
+    // Everything else: what a signed-in user did (or guest submissions on
+    // GUEST_ROUTES), only when it went through.
+    if (!$ok || (!$userId && !in_array($key, self::GUEST_ROUTES, true))) {
       return;
     }
 
@@ -194,6 +206,7 @@ class RecordAuditLog
       'new' => $this->payload($request, $uri),
       'target_type' => $targetType,
       'target_id' => $targetId,
+      'request' => $request,
     ]);
   }
 
@@ -257,7 +270,7 @@ class RecordAuditLog
 
     $data = [];
     foreach ($request->except(array_keys($request->allFiles())) as $field => $value) {
-      if (preg_match(self::SECRET_KEYS, (string) $field)) {
+      if (in_array((string) $field, self::TELEMETRY_KEYS, true) || preg_match(self::SECRET_KEYS, (string) $field)) {
         continue;
       }
       $data[$field] = is_string($value) ? $this->short($value) : $value;

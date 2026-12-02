@@ -24,25 +24,35 @@ class AuditLogController extends Controller
   {
     $request->validate([
       'status' => ['nullable', Rule::in(AuditLog::STATUSES)],
+      'platform' => ['nullable', Rule::in(['web', 'ios', 'android'])],
       'from' => 'nullable|date',
       'to' => 'nullable|date',
       'target_id' => 'nullable|integer',
     ]);
 
+    $hasTelemetry = AuditLog::hasTelemetryColumns();
+
     $query = AuditLog::query()
       ->with([
-        'user:id,username',
+        'user:id,username,email',
         'user.profile:id,auth_account_id,profile_name',
         'actor:id,username',
       ]);
 
     $search = trim((string) $request->input('search', ''));
     if ($search !== '') {
-      $query->where(function ($q) use ($search) {
+      $query->where(function ($q) use ($search, $hasTelemetry) {
         $q->whereHas('user', fn($u) => $u->where('username', 'like', "%{$search}%"))
           ->orWhereHas('actor', fn($u) => $u->where('username', 'like', "%{$search}%"));
         if (ctype_digit($search)) {
           $q->orWhere('user_id', (int) $search)->orWhere('actor_id', (int) $search);
+        }
+        if ($hasTelemetry) {
+          $term = "%{$search}%";
+          $q->orWhere('ip_address', 'like', $term)
+            ->orWhere('user_agent', 'like', $term)
+            ->orWhere('device_info', 'like', $term)
+            ->orWhere('client_meta', 'like', $term);
         }
       });
     }
@@ -51,6 +61,9 @@ class AuditLogController extends Controller
       if ($request->filled($field)) {
         $query->where($field, $request->input($field));
       }
+    }
+    if ($hasTelemetry && $request->filled('platform')) {
+      $query->where('platform', $request->input('platform'));
     }
     if ($request->filled('from')) {
       $query->where('created_at', '>=', $request->date('from')->startOfDay());
@@ -70,11 +83,17 @@ class AuditLogController extends Controller
         'target_id' => $log->target_id,
         'old_data' => $log->old_data,
         'new_data' => $log->new_data,
+        'ip_address' => $hasTelemetry ? $log->ip_address : null,
+        'platform' => $hasTelemetry ? $log->platform : null,
+        'user_agent' => $hasTelemetry ? $log->user_agent : null,
+        'device_info' => $hasTelemetry ? $log->device_info : null,
+        'client_meta' => $hasTelemetry ? $log->client_meta : null,
         'created_at' => $log->created_at,
         'updated_at' => $log->updated_at,
         'user' => $log->user ? [
           'id' => $log->user->id,
           'username' => $log->user->username,
+          'email' => $log->user->email,
           'profile_name' => $log->user->profile->profile_name ?? null,
         ] : null,
         // Null when the user acted on their own data.
