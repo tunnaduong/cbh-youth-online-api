@@ -171,4 +171,12 @@ return [
     'host' => env('GAME_PROXY_HOST', 'game.chuyenbienhoa.com'),
   ],
 
+  // GIPHY proxy for the in-app GIF picker (GifController). Keep the key on the
+  // server so clients never embed or need an app update to rotate it.
+  'giphy' => [
+    'key' => env('GIPHY_API_KEY'),
+    'base_url' => env('GIPHY_BASE_URL', 'https://api.giphy.com/v1/gifs'),
+    'rating' => env('GIPHY_RATING', 'pg-13'),
+  ],
+
 ];

@@ -64,6 +64,20 @@ class TopicsController extends Controller
     // 2. Chuyển Markdown → HTML
     $html = $converter->convert($markdown)->getContent();
 
+    // 2b. Spoiler syntax: ||hidden text|| → <span class="spoiler">...</span>
+    // Applied after CommonMark (which already strips raw HTML) while skipping
+    // <code>/<pre> blocks so code snippets containing `||` stay untouched.
+    $html = preg_replace_callback(
+      '/(<(?:pre|code)\b[^>]*>.*?<\/(?:pre|code)>)|\|\|([^|\n]+?)\|\|/is',
+      function ($m) {
+        if (!empty($m[1])) {
+          return $m[1];
+        }
+        return '<span class="spoiler">' . $m[2] . '</span>';
+      },
+      $html
+    ) ?? $html;
+
     // 3. Thêm iframe theo whitelist
     // ví dụ chỉ cho phép YouTube/Vimeo
     preg_match_all('#<iframe[^>]+src="([^"]+)"[^>]*>.*?</iframe>#is', $markdown, $matches, PREG_SET_ORDER);

@@ -429,6 +429,12 @@ Route::prefix('v1.0')->group(function () {
     Route::post('/comments/{id}/votes', [TopicsController::class, 'voteOnComment']);
     Route::delete('/comments/{id}/votes', [TopicsController::class, 'destroyCommentVote']);
 
+    // GIF picker proxy (GIPHY)
+    Route::middleware('throttle:60,1')->prefix('gifs')->group(function () {
+      Route::get('/trending', [\App\Http\Controllers\GifController::class, 'trending']);
+      Route::get('/search', [\App\Http\Controllers\GifController::class, 'search']);
+    });
+
     // Activity Feed
     Route::prefix('activities')->group(function () {
       Route::get('/', [ActivityController::class, 'getActivities']);
