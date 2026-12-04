@@ -1663,7 +1663,7 @@ class TopicsController extends Controller
       'cdn_image_id' => $cdnImageId,
       'cdn_document_id' => $cdnDocumentId,
       'cdn_video_id' => $cdnVideoId,
-      'hidden' => $request->visibility,
+      'hidden' => (int) ($request->visibility ?? 0),
       'privacy' => $request->privacy ?? 'public',  // Default to public if not provided
       'anonymous' => $request->boolean('anonymous', false),  // Default to false if not provided
       'is_muted' => $request->boolean('is_muted', false),  // Default to false if not provided
