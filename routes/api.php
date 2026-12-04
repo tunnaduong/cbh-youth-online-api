@@ -47,6 +47,7 @@ use App\Http\Controllers\YouthNewsController;
 use App\Http\Controllers\DailyCheckinController;
 use App\Http\Controllers\DeviceSessionController;
 use App\Http\Controllers\PrintRequestController;
+use App\Http\Controllers\WrappedController;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 
@@ -221,6 +222,7 @@ Route::prefix('v1.0')->group(function () {
   // --- OPTIONAL AUTHENTICATION ROUTES ---
   // These routes can be accessed by guests, but provide additional data for authenticated users.
   Route::middleware('optional.auth')->group(function () {
+    Route::get('/wrapped', [WrappedController::class, 'show']);
     Route::get('/youth-news', [YouthNewsController::class, 'index']);
 
     // Recordings
