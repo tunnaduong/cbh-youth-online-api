@@ -99,7 +99,8 @@ PROMPT;
                                 ],
                             ],
                         ],
-                        'max_tokens' => 200,
+                        // gemini-3-flash counts reasoning tokens toward max_tokens; 200 truncates JSON output.
+                        'max_tokens' => 1024,
                         'temperature' => 0,
                     ]);
             }
