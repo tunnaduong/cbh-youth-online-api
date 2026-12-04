@@ -190,6 +190,61 @@ class OtaUpdateTest extends TestCase
     $this->assertStringContainsString('rollBackToEmbedded', $response->getContent());
   }
 
+  public function test_per_user_rollback_and_reupdate_via_expo_extra_params(): void
+  {
+    $zipFile = $this->createMockExportZip();
+
+    $publishResponse = $this->withHeaders([
+      'Authorization' => "Bearer {$this->deployToken}",
+    ])->post('/v1.0/admin/ota/publish', [
+      'channel' => $this->testChannel,
+      'runtime_version' => $this->testRuntime,
+      'archive' => $zipFile,
+    ]);
+    $publishResponse->assertStatus(200);
+    $updateId = $publishResponse->json('update_id');
+
+    // 1. Per-user rollback via Expo-Extra-Params without mutating expo-channel-name,
+    //    ensuring commitTime is strictly greater than client's launched_ms even with clock skew.
+    $futureLaunchedMs = (int) (now('UTC')->addMinutes(5)->getTimestampMs());
+    $rollbackResponse = $this->withHeaders([
+      'Accept' => 'application/json',
+      'expo-platform' => 'android',
+      'expo-runtime-version' => $this->testRuntime,
+      'expo-channel-name' => $this->testChannel,
+      'expo-extra-params' => "rollback=\"1\", launched_ms=\"{$futureLaunchedMs}\"",
+    ])->get('/v1.0/ota/manifest');
+
+    $rollbackResponse->assertStatus(200);
+    $rollbackResponse->assertJsonPath('directive.type', 'rollBackToEmbedded');
+    $commitTimeStr = $rollbackResponse->json('directive.parameters.commitTime');
+    $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/', $commitTimeStr);
+    $commitTimeMs = \Illuminate\Support\Carbon::parse($commitTimeStr)->utc()->getTimestampMs();
+    $this->assertGreaterThan($futureLaunchedMs, $commitTimeMs);
+
+    // 2. Per-user re-update via Expo-Extra-Params returns a fresh manifest id and bumped createdAt
+    //    strictly greater than embedded_ms, while keeping real asset URLs pointing at $updateId.
+    $reupdateResponse = $this->withHeaders([
+      'Accept' => 'application/json',
+      'expo-platform' => 'android',
+      'expo-runtime-version' => $this->testRuntime,
+      'expo-channel-name' => $this->testChannel,
+      'expo-current-update-id' => $updateId,
+      'expo-extra-params' => "reupdate=\"1\", embedded_ms=\"{$commitTimeMs}\"",
+    ])->get('/v1.0/ota/manifest');
+
+    $reupdateResponse->assertStatus(200);
+    $reupdateId = $reupdateResponse->json('id');
+    $this->assertNotEmpty($reupdateId);
+    $this->assertNotEquals($updateId, $reupdateId);
+    $reupdateCreatedAtMs = \Illuminate\Support\Carbon::parse($reupdateResponse->json('createdAt'))->utc()->getTimestampMs();
+    $this->assertGreaterThan($commitTimeMs, $reupdateCreatedAtMs);
+    $this->assertStringContainsString(
+      "v1.0/ota/assets/{$this->testChannel}/{$this->testRuntime}/{$updateId}/",
+      (string) $reupdateResponse->json('launchAsset.url')
+    );
+  }
+
   public function test_asset_streaming_and_path_traversal_prevention(): void
   {
     $zipFile = $this->createMockExportZip();

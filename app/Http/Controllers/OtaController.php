@@ -35,12 +35,16 @@ class OtaController extends Controller
     $rawChannel = $this->sanitizeChannel((string) ($request->header('expo-channel-name') ?: $request->query('channel') ?: 'production'));
     $currentUpdateId = (string) ($request->header('expo-current-update-id') ?: $request->query('current_update_id') ?: '');
 
+    $extraParams = $this->parseExtraParams((string) $request->header('expo-extra-params', ''));
+
     // Allow individual users to request a rollback to embedded, or force-reupdate after a rollback.
-    // expo-updates only permits runtime overrides for header keys declared in build-time
-    // updates.requestHeaders (only `expo-channel-name` on shipped binaries), so clients
-    // signal rollback via `<channel>-rollback` (or `rollback`) and re-update via
-    // `<channel>-reupdate` in `expo-channel-name`.
-    // Keep accepting legacy `x-ota-user-rollback: 1` as well.
+    // Primary mechanism: Expo-Extra-Params (`rollback="1"` / `reupdate="1"`), which never mutates
+    // `config.requestHeaders` (`expo-channel-name`) and therefore never poisons the `headers` column
+    // stored on the embedded row in SQLite.
+    // Keep accepting legacy `<channel>-rollback`, `<channel>-reupdate`, and `x-ota-user-rollback: 1`
+    // for backward compatibility with older JS bundles.
+    $extraRollback = ($extraParams['rollback'] ?? null) === '1';
+    $extraReupdate = !$extraRollback && (($extraParams['reupdate'] ?? null) === '1');
     $channelRollback = ($rawChannel === 'rollback' || str_ends_with($rawChannel, '-rollback'));
     $channelReupdate = (!$channelRollback && str_ends_with($rawChannel, '-reupdate'));
     $channel = $rawChannel;
@@ -54,7 +58,8 @@ class OtaController extends Controller
       $stripped = substr($rawChannel, 0, -strlen('-reupdate'));
       $channel = $this->sanitizeChannel($stripped !== '' ? $stripped : 'production');
     }
-    $userRollback = $channelRollback || $request->header('x-ota-user-rollback') === '1';
+    $userRollback = $extraRollback || $channelRollback || $request->header('x-ota-user-rollback') === '1';
+    $isReupdate = !$userRollback && ($extraReupdate || $channelReupdate);
 
     $otaDir = storage_path("app/ota/{$channel}/{$runtimeVersion}");
     $currentFile = "{$otaDir}/current.json";
@@ -66,11 +71,25 @@ class OtaController extends Controller
       $rollbackTime = now('UTC');
       if (file_exists($currentFile)) {
         $currentData = json_decode((string) file_get_contents($currentFile), true);
-        if (is_array($currentData) && !empty($currentData['created_at'])) {
-          $currentCreatedAt = \Illuminate\Support\Carbon::parse($currentData['created_at'])->utc();
-          if ($rollbackTime->lte($currentCreatedAt)) {
-            $rollbackTime = $currentCreatedAt->copy()->addSecond();
+        if (is_array($currentData)) {
+          foreach (['created_at', 'updated_at'] as $timeField) {
+            if (!empty($currentData[$timeField])) {
+              try {
+                $candidateTime = \Illuminate\Support\Carbon::parse($currentData[$timeField])->utc();
+                if ($rollbackTime->lte($candidateTime)) {
+                  $rollbackTime = $candidateTime->copy()->addSecond();
+                }
+              } catch (\Throwable $e) {
+              }
+            }
           }
+        }
+      }
+      $launchedMs = $extraParams['launched_ms'] ?? null;
+      if (is_string($launchedMs) && ctype_digit($launchedMs) && (int) $launchedMs > 0) {
+        $launchedAt = \Illuminate\Support\Carbon::createFromTimestampMsUTC((int) $launchedMs);
+        if ($rollbackTime->lte($launchedAt)) {
+          $rollbackTime = $launchedAt->copy()->addSecond();
         }
       }
 
@@ -103,7 +122,7 @@ class OtaController extends Controller
     }
 
     // If client is already running the current active update
-    if (!empty($currentUpdateId) && hash_equals($current['update_id'], $currentUpdateId)) {
+    if (!$isReupdate && !empty($currentUpdateId) && hash_equals($current['update_id'], $currentUpdateId)) {
       return $this->returnDirective($request, 'noUpdateAvailable');
     }
 
@@ -119,10 +138,20 @@ class OtaController extends Controller
     }
 
     // Ensure createdAt strictly adheres to ISO-8601 with milliseconds and UTC "Z" (required by RCTConvert NSDate:)
-    // When re-updating after a user rollback, bump createdAt to now('UTC') so it is strictly newer
-    // than the commitTime stored on the embedded update by the previous rollBackToEmbedded directive.
-    if ($channelReupdate) {
-      $manifest['createdAt'] = now('UTC')->format('Y-m-d\TH:i:s.v\Z');
+    // When re-updating after a user rollback, bump createdAt to strictly newer than both now('UTC')
+    // and the rolled-back embedded commitTime, and assign a fresh manifest UUID so SQLite inserts a
+    // new row with the bumped commitTime instead of short-circuiting on an older cached OTA row.
+    if ($isReupdate) {
+      $reupdateTime = now('UTC');
+      $embeddedMs = $extraParams['embedded_ms'] ?? null;
+      if (is_string($embeddedMs) && ctype_digit($embeddedMs) && (int) $embeddedMs > 0) {
+        $embeddedAt = \Illuminate\Support\Carbon::createFromTimestampMsUTC((int) $embeddedMs);
+        if ($reupdateTime->lte($embeddedAt)) {
+          $reupdateTime = $embeddedAt->copy()->addSecond();
+        }
+      }
+      $manifest['createdAt'] = $reupdateTime->format('Y-m-d\TH:i:s.v\Z');
+      $manifest['id'] = (string) Str::uuid();
     } elseif (isset($manifest['createdAt'])) {
       $manifest['createdAt'] = \Illuminate\Support\Carbon::parse($manifest['createdAt'])->utc()->format('Y-m-d\TH:i:s.v\Z');
     }
@@ -551,6 +580,26 @@ class OtaController extends Controller
     }
 
     abort(401, 'Unauthorized. Provide a valid OTA_DEPLOY_TOKEN or login as an administrator.');
+  }
+
+  /**
+   * Parse RFC 8941 Structured Field Dictionary from Expo-Extra-Params header
+   * (e.g. `rollback="1", launched_ms="1796395163000"`).
+   */
+  private function parseExtraParams(string $header): array
+  {
+    $params = [];
+    if ($header === '') {
+      return $params;
+    }
+    if (preg_match_all('/([a-z0-9_\-\.\*]+)\s*=\s*(?:"((?:[^"\\\\]|\\\\.)*)"|([^,\s;]+))/i', $header, $matches, PREG_SET_ORDER)) {
+      foreach ($matches as $m) {
+        $key = strtolower($m[1]);
+        $value = $m[2] !== '' || str_contains($m[0], '""') ? stripcslashes($m[2]) : ($m[3] ?? '');
+        $params[$key] = $value;
+      }
+    }
+    return $params;
   }
 
   /**
