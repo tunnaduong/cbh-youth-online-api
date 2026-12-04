@@ -200,7 +200,7 @@ PROMPT;
      * Apply moderation result to a topic: set moderation_status, create queue entry if needed.
      * Returns ['action' => 'approved'|'pending'|'rejected', 'message' => string|null]
      */
-    public function applyToTopic(Topic $topic, array $result): array
+    public function applyToTopic(Topic $topic, array $result, bool $skipImageModeration = false): array
     {
         $verdict = $result['verdict'];
         $reason = $result['reason'] ?? '';
@@ -208,10 +208,10 @@ PROMPT;
         // The text model never saw the attachments. Never let it clear a post
         // whose attachments nobody has reviewed: a clean caption over an
         // abusive image would sail straight through. Photos are checked by
-        // the vision model; a rejection stands, since the text alone was
-        // already enough to refuse it.
+        // the vision model (skipped for trusted MCP requests); a rejection
+        // stands, since the text alone was already enough to refuse it.
         if ($verdict === 'approved') {
-            $attachmentReason = $this->reviewTopicAttachments($topic);
+            $attachmentReason = $this->reviewTopicAttachments($topic, $skipImageModeration);
             if ($attachmentReason !== null) {
                 $verdict = 'needs_review';
                 $reason = $attachmentReason;
@@ -269,14 +269,14 @@ PROMPT;
      * approved. Null when they are all clearly fine (photos the vision model
      * approved); otherwise the reason to hold the post for a human.
      */
-    private function reviewTopicAttachments(Topic $topic): ?string
+    private function reviewTopicAttachments(Topic $topic, bool $skipImageModeration = false): ?string
     {
         // Videos and documents are not read by any model: a person looks at them.
         if (trim((string) $topic->cdn_video_id) !== '' || trim((string) $topic->cdn_document_id) !== '') {
             return self::ATTACHMENT_REVIEW_REASON;
         }
 
-        if (trim((string) $topic->cdn_image_id) === '') {
+        if ($skipImageModeration || trim((string) $topic->cdn_image_id) === '') {
             return null;
         }
 

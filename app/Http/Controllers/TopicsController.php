@@ -1678,7 +1678,8 @@ class TopicsController extends Controller
     } else {
       $moderationService = new \App\Services\ContentModerationService();
       $moderationResult = $moderationService->moderateTopic($topic->title, $topic->description ?? '');
-      $moderationOutcome = $moderationService->applyToTopic($topic, $moderationResult);
+      $skipImageModeration = strtolower((string) $request->header('X-Client-Platform')) === 'mcp';
+      $moderationOutcome = $moderationService->applyToTopic($topic, $moderationResult, $skipImageModeration);
     }
 
     if ($moderationOutcome['action'] === 'rejected') {
@@ -2009,7 +2010,8 @@ class TopicsController extends Controller
 
       $topic->save();
       HashtagService::syncTopicHashtags($topic, $hashtagResult['tags']);
-      $moderationOutcome = $moderationService->applyToTopic($topic, $moderationResult);
+      $skipImageModeration = strtolower((string) $request->header('X-Client-Platform')) === 'mcp';
+      $moderationOutcome = $moderationService->applyToTopic($topic, $moderationResult, $skipImageModeration);
     } else {
       // Capture old timestamp before save() syncs updated_at
       $oldTimestamp = $topic->updated_at ? $topic->updated_at->timestamp : 0;
