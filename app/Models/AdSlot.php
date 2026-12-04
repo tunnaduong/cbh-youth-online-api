@@ -6,7 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * A direct-sold or HTML/script ad creative shown on web or mobile at a placement
- * (sidebar | post-bottom | feed-inline | mobile-home-header | mobile-feed-inline | mobile-post-comments).
+ * (sidebar | post-bottom | feed-inline | instant-message | mobile-home-header | mobile-feed-inline | mobile-post-comments).
  * Managed from web /admin/ads.
  */
 class AdSlot extends Model
@@ -17,6 +17,7 @@ class AdSlot extends Model
     'sidebar',
     'post-bottom',
     'feed-inline',
+    'instant-message',
     'mobile-home-header',
     'mobile-feed-inline',
     'mobile-post-comments',
