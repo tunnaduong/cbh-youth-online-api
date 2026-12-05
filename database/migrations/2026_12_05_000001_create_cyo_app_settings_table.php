@@ -1,0 +1,25 @@
+<?php
+
+use App\Models\AppSetting;
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+  public function up(): void
+  {
+    if (Schema::hasTable('cyo_app_settings')) {
+      return;
+    }
+
+    Schema::create('cyo_app_settings', function (Blueprint $table) {
+      AppSetting::defineTable($table);
+    });
+  }
+
+  public function down(): void
+  {
+    Schema::dropIfExists('cyo_app_settings');
+  }
+};

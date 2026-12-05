@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
 
 use App\Mail\ConfessionReceivedMail;
+use App\Models\AuditLog;
 use App\Models\AuthAccount;
 use App\Models\Confession;
 use App\Services\ClientTelemetryService;
+use App\Services\ConfessionSettingsService;
 use App\Services\FacebookPageService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -30,8 +32,10 @@ class ConfessionController extends Controller
     'reviewer:id,username',
   ];
 
-  public function __construct(private FacebookPageService $facebook)
-  {
+  public function __construct(
+    private FacebookPageService $facebook,
+    private ConfessionSettingsService $settings
+  ) {
   }
 
   /**
@@ -233,8 +237,79 @@ class ConfessionController extends Controller
       'next_cfs_number' => $maxNumber + 1,
       'facebook_configured' => $this->facebook->isConfigured(),
       'auto_publish_on_approve' => $this->facebook->autoPublishOnApprove(),
+      'facebook_footer_settings' => $this->settings->getFacebookFooterSettings(),
       'by_status' => collect(Confession::STATUSES)->mapWithKeys(fn($s) => [$s => (int) ($byStatus[$s] ?? 0)]),
       'by_category' => collect(Confession::CATEGORIES)->mapWithKeys(fn($c) => [$c => (int) ($byCategory[$c] ?? 0)]),
+    ]);
+  }
+
+  /**
+   * GET /v1.0/admin/confessions/settings
+   */
+  public function adminGetSettings()
+  {
+    return response()->json($this->settings->getSettingsWithMeta());
+  }
+
+  /**
+   * PUT /v1.0/admin/confessions/settings
+   */
+  public function adminUpdateSettings(Request $request)
+  {
+    $validated = $request->validate([
+      'footer_enabled' => 'sometimes|boolean',
+      'footer_divider' => 'nullable|string|max:100',
+      'footer_caption' => 'nullable|string|max:1000',
+      'footer_link' => 'nullable|string|max:500',
+      'footer_extra_text' => 'nullable|string|max:1500',
+      'footer_hashtags' => 'nullable|string|max:500',
+      'footer_include_category_hashtag' => 'sometimes|boolean',
+      'batch_separator' => 'nullable|string|max:100',
+    ], [
+      'footer_divider.max' => 'Đường kẻ footer tối đa 100 ký tự.',
+      'footer_caption.max' => 'Chữ caption footer tối đa 1000 ký tự.',
+      'footer_link.max' => 'Liên kết footer tối đa 500 ký tự.',
+      'footer_extra_text.max' => 'Nội dung bổ sung tối đa 1500 ký tự.',
+      'footer_hashtags.max' => 'Hashtag mặc định tối đa 500 ký tự.',
+      'batch_separator.max' => 'Đường ngăn cách bài gộp tối đa 100 ký tự.',
+    ]);
+
+    $res = $this->settings->updateFacebookFooterSettings($validated, $request->user()?->id);
+
+    AuditLog::record('ADMIN_UPDATE_CONFESSION_SETTINGS', $request->user()?->id, [
+      'actor_id' => $request->user()?->id,
+      'target_type' => 'system_config',
+      'old' => $res['previous'],
+      'new' => $res['current'],
+      'status' => AuditLog::STATUS_RESOLVED,
+      'request' => $request,
+    ]);
+
+    return response()->json([
+      'message' => 'Đã lưu cài đặt footer bài đăng Facebook cho Confession.',
+      ...$res['meta'],
+    ]);
+  }
+
+  /**
+   * POST /v1.0/admin/confessions/settings/reset
+   */
+  public function adminResetSettings(Request $request)
+  {
+    $res = $this->settings->resetFacebookFooterSettings($request->user()?->id);
+
+    AuditLog::record('ADMIN_RESET_CONFESSION_SETTINGS', $request->user()?->id, [
+      'actor_id' => $request->user()?->id,
+      'target_type' => 'system_config',
+      'old' => $res['previous'],
+      'new' => $res['current'],
+      'status' => AuditLog::STATUS_RESOLVED,
+      'request' => $request,
+    ]);
+
+    return response()->json([
+      'message' => 'Đã khôi phục cài đặt footer về mặc định.',
+      ...$res['meta'],
     ]);
   }
 

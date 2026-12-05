@@ -26,6 +26,19 @@ class FacebookPageService
     'other' => ['label' => 'Khác', 'hashtag' => '#Khac'],
   ];
 
+  public function __construct(private ?ConfessionSettingsService $settingsService = null)
+  {
+  }
+
+  private function footerSettings(?array $override = null): array
+  {
+    $service = $this->settingsService ?? app(ConfessionSettingsService::class);
+    if ($override !== null) {
+      return $service->normalize($override);
+    }
+    return $service->getFacebookFooterSettings();
+  }
+
   public function isConfigured(): bool
   {
     return $this->pageId() !== '' && $this->accessToken() !== '';
@@ -85,10 +98,87 @@ class FacebookPageService
   }
 
   /**
+   * Build the footer lines from configured settings (mirrors JS confessionFormatter).
+   *
+   * @return array<int, string>
+   */
+  public function buildFooterLines(?array $footerSettings = null, ?string $categoryHashtag = null): array
+  {
+    $settings = $this->footerSettings($footerSettings);
+    if (!$settings['footer_enabled']) {
+      return [];
+    }
+
+    $lines = [];
+    $divider = $settings['footer_divider'];
+    $caption = $settings['footer_caption'];
+    $link = $settings['footer_link'];
+    $extraText = $settings['footer_extra_text'];
+    $hashtags = $settings['footer_hashtags'];
+
+    if ($divider !== '') {
+      $lines[] = $divider;
+    }
+
+    if ($caption !== '' && $link !== '') {
+      if (str_contains($caption, '{{link}}')) {
+        $lines[] = str_replace('{{link}}', $link, $caption);
+      } elseif (str_contains($caption, "\n")) {
+        $lines[] = $caption;
+        $lines[] = $link;
+      } else {
+        $lines[] = $caption . ' ' . $link;
+      }
+    } elseif ($caption !== '') {
+      $cleanedLines = array_map(
+        static fn(string $line): string => trim((string) preg_replace('/[ \t]{2,}/', ' ', $line)),
+        explode("\n", str_replace('{{link}}', '', $caption))
+      );
+      $cleaned = trim(implode("\n", $cleanedLines));
+      if ($cleaned !== '') {
+        $lines[] = $cleaned;
+      }
+    } elseif ($link !== '') {
+      $lines[] = $link;
+    }
+
+    if ($extraText !== '') {
+      $lines[] = $extraText;
+    }
+
+    $catTag = ($settings['footer_include_category_hashtag'] && $categoryHashtag)
+      ? trim($categoryHashtag)
+      : '';
+
+    if ($hashtags !== '' && $catTag !== '') {
+      $tokens = preg_split('/\s+/', $hashtags, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+      $lowerCat = mb_strtolower($catTag);
+      $alreadyPresent = false;
+      foreach ($tokens as $token) {
+        if (mb_strtolower($token) === $lowerCat) {
+          $alreadyPresent = true;
+          break;
+        }
+      }
+      $lines[] = $alreadyPresent ? $hashtags : ($hashtags . ' ' . $catTag);
+    } elseif ($hashtags !== '') {
+      $lines[] = $hashtags;
+    } elseif ($catTag !== '') {
+      $lines[] = $catTag;
+    }
+
+    return $lines;
+  }
+
+  /**
    * Format a single confession identically to the web admin preview.
    */
-  public function formatSingleMessage(Confession $confession, bool $includeFooter = true, bool $includeAlias = true): string
-  {
+  public function formatSingleMessage(
+    Confession $confession,
+    bool $includeFooter = true,
+    bool $includeAlias = true,
+    ?array $footerSettings = null
+  ): string {
     $cat = self::CATEGORY_LABELS[$confession->category] ?? null;
     $tag = $confession->cfs_number ? '#CBHCFS' . $confession->cfs_number : '#CBHCFS';
     $header = $tag . ($cat ? ' • ' . $cat['label'] : '');
@@ -101,10 +191,11 @@ class FacebookPageService
     }
 
     if ($includeFooter) {
-      $lines[] = '';
-      $lines[] = '────────────────────';
-      $lines[] = '📩 Gửi confession ẩn danh tại: ' . $this->siteConfessionUrl();
-      $lines[] = '#ChuyenBienHoa #CBHYouthOnline #CBHConfession' . ($cat ? ' ' . $cat['hashtag'] : '');
+      $footerLines = $this->buildFooterLines($footerSettings, $cat['hashtag'] ?? null);
+      if (count($footerLines) > 0) {
+        $lines[] = '';
+        array_push($lines, ...$footerLines);
+      }
     }
 
     return implode("\n", $lines);
@@ -115,25 +206,33 @@ class FacebookPageService
    *
    * @param Collection<int, Confession>|array<int, Confession> $confessions
    */
-  public function formatBatchMessage($confessions, bool $includeAlias = true): string
+  public function formatBatchMessage($confessions, bool $includeAlias = true, ?array $footerSettings = null): string
   {
     $list = $confessions instanceof Collection ? $confessions->values()->all() : array_values($confessions);
     if (count($list) === 0) {
       return '';
     }
     if (count($list) === 1) {
-      return $this->formatSingleMessage($list[0], true, $includeAlias);
+      return $this->formatSingleMessage($list[0], true, $includeAlias, $footerSettings);
     }
+
+    $settings = $this->footerSettings($footerSettings);
 
     $blocks = [];
     foreach ($list as $cfs) {
-      $blocks[] = $this->formatSingleMessage($cfs, false, $includeAlias);
+      $blocks[] = $this->formatSingleMessage($cfs, false, $includeAlias, $settings);
     }
 
-    return implode("\n\n━━━━━━━━━━━━━━━━━━━━\n\n", $blocks)
-      . "\n\n────────────────────\n"
-      . '📩 Gửi confession ẩn danh tại: ' . $this->siteConfessionUrl() . "\n"
-      . '#ChuyenBienHoa #CBHYouthOnline #CBHConfession';
+    $batchSep = $settings['batch_separator'];
+    $glue = $batchSep !== '' ? "\n\n{$batchSep}\n\n" : "\n\n";
+    $body = implode($glue, $blocks);
+
+    $footerLines = $this->buildFooterLines($settings, null);
+    if (count($footerLines) > 0) {
+      return $body . "\n\n" . implode("\n", $footerLines);
+    }
+
+    return $body;
   }
 
   /**

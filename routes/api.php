@@ -684,6 +684,9 @@ Route::prefix('v1.0')->group(function () {
       // Confessions moderation (review, assign #CBHCFS number, auto-publish/schedule to Facebook page)
       Route::get('/confessions', [ConfessionController::class, 'adminIndex']);
       Route::get('/confessions/stats', [ConfessionController::class, 'adminStats']);
+      Route::get('/confessions/settings', [ConfessionController::class, 'adminGetSettings']);
+      Route::put('/confessions/settings', [ConfessionController::class, 'adminUpdateSettings']);
+      Route::post('/confessions/settings/reset', [ConfessionController::class, 'adminResetSettings']);
       Route::post('/confessions/publish-batch', [ConfessionController::class, 'adminPublishBatchToFacebook']);
       Route::patch('/confessions/{id}', [ConfessionController::class, 'adminUpdate']);
       Route::post('/confessions/{id}/approve', [ConfessionController::class, 'adminApprove']);
