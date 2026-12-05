@@ -529,7 +529,6 @@ class TopicsController extends Controller
     }
 
     return AuthAccount::whereIn('username', $usernames)
-      ->where('is_ai', false)
       ->select('id', 'username')
       ->get()
       ->map(fn($u) => ['username' => $u->username, 'user_id' => $u->id])
@@ -1183,7 +1182,7 @@ class TopicsController extends Controller
     ));
     $resolvedCommentUsers = [];
     if (!empty($allCommentUsernames)) {
-      foreach (\App\Models\AuthAccount::whereIn('username', $allCommentUsernames)->where('is_ai', false)->select('id', 'username')->get() as $u) {
+      foreach (\App\Models\AuthAccount::whereIn('username', $allCommentUsernames)->select('id', 'username')->get() as $u) {
         $resolvedCommentUsers[strtolower($u->username)] = ['username' => $u->username, 'user_id' => $u->id];
       }
     }
@@ -1701,8 +1700,7 @@ class TopicsController extends Controller
     $resolvedTopicMentions = [];
     if (!empty($parsedMentionUsernames)) {
       $mentionedUsers = AuthAccount::whereIn('username', $parsedMentionUsernames)
-        ->where('is_ai', false)
-        ->select('id', 'username')
+        ->select('id', 'username', 'is_ai')
         ->get();
       foreach ($mentionedUsers as $mentionedUser) {
         // filterMentionsByBlock() only strips the mention from what's
@@ -1710,7 +1708,7 @@ class TopicsController extends Controller
         // mentioned user who'd blocked (or been blocked by) the author still
         // got a notification, letting either side "tag" the other right
         // through a block.
-        if (!$this->isBlockedEitherWay(auth()->id(), $mentionedUser->id)) {
+        if (!$mentionedUser->is_ai && !$this->isBlockedEitherWay(auth()->id(), $mentionedUser->id)) {
           NotificationService::createMentionedNotification($mentionedUser->id, $topic, auth()->id());
         }
         $resolvedTopicMentions[] = ['username' => $mentionedUser->username, 'user_id' => $mentionedUser->id];
@@ -2198,7 +2196,7 @@ class TopicsController extends Controller
     ));
     $resolvedUsers = [];
     if (!empty($allUsernames)) {
-      foreach (\App\Models\AuthAccount::whereIn('username', $allUsernames)->where('is_ai', false)->select('id', 'username')->get() as $u) {
+      foreach (\App\Models\AuthAccount::whereIn('username', $allUsernames)->select('id', 'username')->get() as $u) {
         $resolvedUsers[strtolower($u->username)] = ['username' => $u->username, 'user_id' => $u->id];
       }
     }
@@ -2292,7 +2290,7 @@ class TopicsController extends Controller
       $parsedMentionUsernames = NotificationService::parseMentions($request->comment ?? '');
       $resolvedMentions = [];
       if (!empty($parsedMentionUsernames)) {
-        foreach (\App\Models\AuthAccount::whereIn('username', $parsedMentionUsernames)->where('is_ai', false)->select('id', 'username')->get() as $u) {
+        foreach (\App\Models\AuthAccount::whereIn('username', $parsedMentionUsernames)->select('id', 'username')->get() as $u) {
           $resolvedMentions[] = ['username' => $u->username, 'user_id' => $u->id];
         }
       }
@@ -2459,11 +2457,10 @@ class TopicsController extends Controller
     $resolvedMentions = [];
     if (!empty($parsedMentionUsernames) && $topic) {
       $mentionedUsers = \App\Models\AuthAccount::whereIn('username', $parsedMentionUsernames)
-        ->where('is_ai', false)
-        ->select('id', 'username')
+        ->select('id', 'username', 'is_ai')
         ->get();
       foreach ($mentionedUsers as $mentionedUser) {
-        if (!$this->isBlockedEitherWay(auth()->id(), $mentionedUser->id)) {
+        if (!$mentionedUser->is_ai && !$this->isBlockedEitherWay(auth()->id(), $mentionedUser->id)) {
           NotificationService::createMentionedNotification($mentionedUser->id, $comment, auth()->id());
         }
         $resolvedMentions[] = ['username' => $mentionedUser->username, 'user_id' => $mentionedUser->id];

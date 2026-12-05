@@ -18,14 +18,15 @@ class WrappedController extends Controller
   }
 
   /**
-   * GET /v1.0/wrapped?year=2026
+   * GET /v1.0/wrapped?year=YYYY
    */
   public function show(Request $request): JsonResponse
   {
-    $maxYear = max(2026, (int) now()->year + 1);
-    $year = (int) $request->query('year', 2026);
+    $defaultYear = WrappedStatsService::activeWrappedYear();
+    $maxYear = max($defaultYear, (int) now(WrappedStatsService::TIMEZONE)->year + 1);
+    $year = (int) $request->query('year', $defaultYear);
     if ($year < 2024 || $year > $maxYear) {
-      $year = 2026;
+      $year = $defaultYear;
     }
 
     $skipCache = $request->boolean('fresh') || app()->environment('testing');

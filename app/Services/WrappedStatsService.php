@@ -29,16 +29,44 @@ use Illuminate\Support\Facades\Schema;
  */
 class WrappedStatsService
 {
+  public const TIMEZONE = 'Asia/Ho_Chi_Minh';
+
+  /**
+   * CBH Wrapped is automatically active throughout December in Vietnam time.
+   */
+  public static function isWrappedSeason(?Carbon $now = null): bool
+  {
+    $vnNow = ($now ? $now->copy() : now())->timezone(self::TIMEZONE);
+
+    return (int) $vnNow->month === 12;
+  }
+
+  /**
+   * Returns the active Wrapped year (current year in Vietnam time).
+   */
+  public static function activeWrappedYear(?Carbon $now = null): int
+  {
+    $vnNow = ($now ? $now->copy() : now())->timezone(self::TIMEZONE);
+
+    return (int) $vnNow->year;
+  }
+
   /**
    * Build the full Wrapped payload for the given user (or guest) and year.
    */
-  public function buildPayload(?AuthAccount $user, int $year = 2026, bool $skipCache = false): array
+  public function buildPayload(?AuthAccount $user, ?int $year = null, bool $skipCache = false): array
   {
+    $year = $year ?? self::activeWrappedYear();
     $community = $this->communityStats($year, $skipCache);
     $personal = $user ? $this->personalStats($user, $year, $skipCache) : null;
 
     return [
       'year' => $year,
+      'season' => [
+        'active' => self::isWrappedSeason(),
+        'year' => self::activeWrappedYear(),
+        'month' => 12,
+      ],
       'generated_at' => now()->toIso8601String(),
       'authenticated' => (bool) $user,
       'exam_countdown' => $this->examCountdown($year),
@@ -280,6 +308,7 @@ class WrappedStatsService
     $daysAsMember = $joinedAt ? max(1, (int) $joinedAt->diffInDays(now()) + 1) : 1;
 
     $persona = $this->derivePersona([
+      'year' => $year,
       'has_activity' => $hasActivity,
       'most_active_hour' => $mostActiveHour,
       'posts_count' => $postsCount,
@@ -630,6 +659,7 @@ class WrappedStatsService
 
   private function derivePersona(array $stats): array
   {
+    $year = (int) ($stats['year'] ?? self::activeWrappedYear());
     if (!$stats['has_activity']) {
       return [
         'title' => 'Ẩn sĩ Chuyên Biên Hòa',
@@ -658,7 +688,7 @@ class WrappedStatsService
 
     if ($stats['messages_sent'] >= 100) {
       return [
-        'title' => 'Thánh tán gẫu 2026',
+        'title' => "Thánh tán gẫu {$year}",
         'subtitle' => 'Hộp thoại chat luôn sáng đèn cùng những câu chuyện không hồi kết của bạn.',
         'tag' => 'CHATTERBOX',
       ];
@@ -682,7 +712,7 @@ class WrappedStatsService
 
     return [
       'title' => 'Khách ghé thăm thanh xuân',
-      'subtitle' => 'Mỗi lần ghé qua đều để lại một dấu ấn nhỏ trong năm 2026 rực rỡ của CBH.',
+      'subtitle' => "Mỗi lần ghé qua đều để lại một dấu ấn nhỏ trong năm {$year} rực rỡ của CBH.",
       'tag' => 'EXPLORER',
     ];
   }

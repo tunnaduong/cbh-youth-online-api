@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\Mail;
 class SendWrappedEmail extends Command
 {
   protected $signature = 'wrapped:send-email
-    {--year=2026 : Wrapped year}
+    {--year= : Wrapped year (defaults to active year)}
     {--user= : Send only to one account ID or username}
     {--test-to= : Send a single preview email to this email address (using --user or the top active account)}
     {--only-marketing : Only send to accounts with notify_email_marketing=true}
@@ -28,7 +28,7 @@ class SendWrappedEmail extends Command
 
   public function handle(WrappedStatsService $wrappedStats): int
   {
-    $year = max(2024, (int) $this->option('year'));
+    $year = max(2024, (int) ($this->option('year') ?: WrappedStatsService::activeWrappedYear()));
     $dailyLimit = max(1, (int) $this->option('daily-limit'));
     $delaySeconds = max(0, (int) $this->option('delay-seconds'));
     $dryRun = (bool) $this->option('dry-run');
