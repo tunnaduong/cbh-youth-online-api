@@ -16,10 +16,10 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
 
 /**
- * Yoyo AI answers a forum comment that replied to one of its comments or
- * tagged it (@yoyo.ai), as a reply under that comment.
+ * Yoyo AI answers a forum comment that replied to one of its comments,
+ * tagged it (@yoyo.ai), or invoked /ai or /summary, as a reply under that comment.
  *
- * Dispatched once the comment is visible - right after posting when
+ * Dispatched once the comment is visible - right after posting/editing when
  * moderation passes it, or when an admin approves it.
  */
 class GenerateCommentAiReply implements ShouldQueue
@@ -59,8 +59,9 @@ class GenerateCommentAiReply implements ShouldQueue
   }
 
   /**
-   * A reply to one of Yoyo AI's comments, or a comment that tags it. Never
-   * Yoyo AI's own comments, so it cannot end up answering itself.
+   * A reply to one of Yoyo AI's comments, a comment that tags it (@yoyo.ai),
+   * or a comment using /ai or /summary. Never Yoyo AI's own comments, so it
+   * cannot end up answering itself.
    */
   public static function isAddressedToAi(TopicComment $comment, AuthAccount $aiAccount): bool
   {
@@ -69,6 +70,10 @@ class GenerateCommentAiReply implements ShouldQueue
     }
     if (($comment->moderation_status ?? 'approved') !== 'approved') {
       return false;
+    }
+
+    if (self::detectSlashCommand((string) $comment->comment) !== null) {
+      return true;
     }
 
     $targetId = $comment->target_comment_id ?? $comment->replying_to;
@@ -80,6 +85,21 @@ class GenerateCommentAiReply implements ShouldQueue
     $mentions = array_map(fn($u) => strtolower(rtrim($u, '.-')), NotificationService::parseMentions((string) $comment->comment));
 
     return in_array(strtolower((string) $aiAccount->username), $mentions, true);
+  }
+
+  /**
+   * Detect /ai or /summary slash command in a comment ('summary' | 'ai' | null).
+   */
+  public static function detectSlashCommand(string $text): ?string
+  {
+    if (preg_match('/(?:^|\s)\/summary(?:\s|$|[.,!?:;])/iu', $text)) {
+      return 'summary';
+    }
+    if (preg_match('/(?:^|\s)\/ai(?:\s|$|[.,!?:;])/iu', $text)) {
+      return 'ai';
+    }
+
+    return null;
   }
 
   public function handle(AiChatService $ai): void
@@ -111,8 +131,18 @@ class GenerateCommentAiReply implements ShouldQueue
       $body = trim(html_entity_decode(strip_tags($topic->content_html), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
     }
 
+    $command = self::detectSlashCommand((string) $comment->comment);
+    [$thread, $threadIds] = $this->threadWithIds($comment, $aiAccount);
+    $recentComments = $this->postCommentsContext($topic->id, $threadIds, $aiAccount, $command === 'summary' ? 25 : 10);
+
     try {
-      $text = $ai->replyToComment((string) $topic->title, mb_substr($body, 0, 2500), $this->thread($comment, $aiAccount));
+      $text = $ai->replyToComment(
+        (string) $topic->title,
+        mb_substr($body, 0, 2500),
+        $thread,
+        $recentComments,
+        $command === 'summary' ? 'summary' : 'reply'
+      );
     } catch (\Throwable $e) {
       Log::warning('GenerateCommentAiReply AI call failed', ['comment' => $comment->id, 'error' => $e->getMessage()]);
       return;
@@ -163,8 +193,10 @@ class GenerateCommentAiReply implements ShouldQueue
   /**
    * The chain the comment answers, oldest first: its ancestors up to the
    * top-level comment, then the comment itself (at most 6).
+   *
+   * @return array{0: array, 1: array<int, int>}
    */
-  private function thread(TopicComment $comment, AuthAccount $aiAccount): array
+  private function threadWithIds(TopicComment $comment, AuthAccount $aiAccount): array
   {
     $chain = [$comment];
     $seen = [$comment->id => true];
@@ -179,18 +211,43 @@ class GenerateCommentAiReply implements ShouldQueue
       $nextId = $parent->replying_to;
     }
 
-    return array_map(function (TopicComment $c) use ($aiAccount) {
-      $isAi = (int) $c->user_id === (int) $aiAccount->id;
-      $name = $c->is_anonymous
-        ? 'Người dùng ẩn danh'
-        : ($c->user->profile->profile_name ?? $c->user->username ?? 'Thành viên');
+    $entries = array_map(fn(TopicComment $c) => $this->formatCommentEntry($c, $aiAccount), array_reverse($chain));
 
-      return [
-        'name' => $name,
-        'is_ai' => $isAi,
-        'content' => mb_substr(trim((string) $c->comment) ?: '(bình luận chỉ có ảnh)', 0, 1500),
-      ];
-    }, array_reverse($chain));
+    return [$entries, array_keys($seen)];
+  }
+
+  /**
+   * Other recent approved comments on the same post (not already in the reply
+   * chain) so Yoyo AI understands the broader discussion and /summary can
+   * summarize the comment section.
+   */
+  private function postCommentsContext(int $topicId, array $excludeIds, AuthAccount $aiAccount, int $limit = 10): array
+  {
+    $comments = TopicComment::with('user.profile')
+      ->where('topic_id', $topicId)
+      ->where('moderation_status', 'approved')
+      ->when(!empty($excludeIds), fn($q) => $q->whereNotIn('id', $excludeIds))
+      ->orderByDesc('created_at')
+      ->limit($limit)
+      ->get()
+      ->reverse()
+      ->values();
+
+    return $comments->map(fn(TopicComment $c) => $this->formatCommentEntry($c, $aiAccount))->all();
+  }
+
+  private function formatCommentEntry(TopicComment $c, AuthAccount $aiAccount): array
+  {
+    $isAi = (int) $c->user_id === (int) $aiAccount->id;
+    $name = $c->is_anonymous
+      ? 'Người dùng ẩn danh'
+      : ($c->user->profile->profile_name ?? $c->user->username ?? 'Thành viên');
+
+    return [
+      'name' => $name,
+      'is_ai' => $isAi,
+      'content' => mb_substr(trim((string) $c->comment) ?: '(bình luận chỉ có ảnh)', 0, 1500),
+    ];
   }
 
   private static function aiAccount(): ?AuthAccount

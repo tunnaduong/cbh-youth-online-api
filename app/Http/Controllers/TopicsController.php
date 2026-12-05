@@ -2278,6 +2278,12 @@ class TopicsController extends Controller
       'comment_html' => $this->convertMarkdownToHtml($request->comment),  // Store processed HTML
     ]);
 
+    // Allow edited comments that add /ai, /summary, or @yoyo.ai to receive a reply
+    // (GenerateCommentAiReply skips comments it already answered).
+    if (($comment->moderation_status ?? 'approved') === 'approved') {
+      \App\Jobs\GenerateCommentAiReply::dispatchFor($comment->fresh() ?? $comment);
+    }
+
     if ($request->wantsJson()) {
       // Load the comment's author profile details
       $author = $comment->user()->with('profile')->first();

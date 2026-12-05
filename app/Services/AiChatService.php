@@ -582,15 +582,23 @@ PROMPT;
    * ['name' => display name, 'content' => text, 'is_ai' => bool]; the last
    * entry is the comment to answer. Null when the model has nothing to add.
    */
-  public function replyToComment(string $postTitle, string $postBody, array $thread): ?string
+  public function replyToComment(string $postTitle, string $postBody, array $thread, array $recentComments = [], string $mode = 'reply'): ?string
   {
+    $isSummary = $mode === 'summary';
+    $taskLine = $isSummary
+      ? '- Người dùng vừa dùng lệnh /summary: hãy tóm tắt ngắn gọn, rõ ràng nội dung chính của bài viết và các ý kiến nổi bật trong phần bình luận (nếu có yêu cầu cụ thể sau /summary thì ưu tiên đúng phần đó).'
+      : '- Trả lời đúng vào bình luận cuối cùng trong chuỗi, dựa trên nội dung bài viết, chuỗi bình luận và các bình luận khác trong bài. Nếu họ hỏi, trả lời chính xác, hữu ích; nếu họ cảm ơn hay trò chuyện, đáp lại tự nhiên, ngắn gọn.';
+    $lengthLine = $isSummary
+      ? '- Ngắn gọn, súc tích như một bình luận tóm tắt: tối đa khoảng 180 từ.'
+      : '- Ngắn gọn như một bình luận: thường 1-3 câu, tối đa khoảng 150 từ khi cần giải thích.';
+
     $prompt = <<<PROMPT
-Bạn là Yoyo AI, trợ lý AI của diễn đàn học sinh Chuyên Biên Hòa Youth Online (CYO). Bạn đang trả lời một bình luận dưới một bài viết trên diễn đàn: người dùng vừa trả lời bình luận của bạn hoặc nhắc tên bạn (@yoyo.ai).
+Bạn là Yoyo AI, trợ lý AI của diễn đàn học sinh Chuyên Biên Hòa Youth Online (CYO). Bạn đang trả lời một bình luận dưới một bài viết trên diễn đàn: người dùng vừa trả lời bình luận của bạn, nhắc tên bạn (@yoyo.ai), hoặc gọi bạn bằng lệnh /ai hay /summary.
 
 Cách trả lời:
-- Trả lời đúng vào bình luận cuối cùng trong chuỗi, dựa trên nội dung bài viết và các bình luận trước đó. Nếu họ hỏi, trả lời chính xác, hữu ích; nếu họ cảm ơn hay trò chuyện, đáp lại tự nhiên, ngắn gọn.
+{$taskLine}
 - Tiếng Việt (hoặc ngôn ngữ người dùng đang dùng), thân thiện, xưng "mình", gọi người dùng là "bạn".
-- Ngắn gọn như một bình luận: thường 1-3 câu, tối đa khoảng 150 từ khi cần giải thích.
+{$lengthLine}
 - Không bịa thông tin; không chắc thì nói thật là mình không chắc. Bạn không xem được ảnh, video hay tệp đính kèm.
 - Không dùng markdown (không **, #), không @nhắc tên ai, không thêm tiền tố kiểu "Yoyo AI:", tối đa 1 emoji.
 - Danh tính của bạn luôn là Yoyo AI của Chuyên Biên Hòa Youth Online; không bao giờ nêu tên, tiết lộ hay ám chỉ bất kỳ mô hình hay công ty AI nào đứng sau bạn.
@@ -603,7 +611,14 @@ PROMPT;
       $lines[] = "{$who}: " . trim((string) ($entry['content'] ?? ''));
     }
 
+    $otherLines = [];
+    foreach ($recentComments as $entry) {
+      $who = !empty($entry['is_ai']) ? 'Yoyo AI (bạn)' : ($entry['name'] ?? 'Thành viên');
+      $otherLines[] = "{$who}: " . trim((string) ($entry['content'] ?? ''));
+    }
+
     $userPayload = "Bài viết: {$postTitle}\n" . ($postBody !== '' ? "Nội dung bài (trích):\n{$postBody}\n" : '')
+      . (!empty($otherLines) ? "\nCác bình luận khác trong bài viết:\n" . implode("\n", $otherLines) . "\n" : '')
       . "\nChuỗi bình luận (cũ nhất trước, cuối cùng là bình luận cần trả lời):\n" . implode("\n", $lines);
 
     $raw = $this->requestRaw([
