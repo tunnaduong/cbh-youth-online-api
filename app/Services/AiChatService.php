@@ -151,7 +151,7 @@ PROMPT;
    * @param  string|null  $followUp  Result of the lookup the first answer asked for (second pass) - see SCHOOL_LOOKUP_PROMPT.
    * @return array{content: string, reaction: ?string, school_query: ?string}
    */
-  public function askAi(array $contextMessages, string $question, ?string $conversationInfo = null, ?string $followUp = null): array
+  public function askAi(array $contextMessages, string $question, ?string $conversationInfo = null, ?string $followUp = null, ?callable $onDelta = null): array
   {
     $messages = [
       ['role' => 'system', 'content' => self::SYSTEM_PROMPT],
@@ -176,7 +176,9 @@ PROMPT;
       ];
     }
 
-    $raw = $this->requestRaw($messages);
+    $raw = $onDelta
+      ? $this->streamRaw($messages, $onDelta)
+      : $this->requestRaw($messages);
 
     // The marker never reaches the user; it is only acted on in the first
     // pass, so one answer costs one lookup at most.
@@ -655,6 +657,58 @@ PROMPT;
    * @param  bool  $jsonResponse
    * @return string
    */
+  /**
+   * Stream plain-text tokens from the primary chat proxy. The caller owns
+   * post-processing and persistence; this method only emits model deltas.
+   * @param callable(string): void $onDelta
+   */
+  public function streamRaw(array $messages, callable $onDelta): string
+  {
+    $apiKey = config('services.chat_api.key');
+    if (empty($apiKey)) {
+      $content = $this->requestRaw($messages);
+      $onDelta($content);
+      return $content;
+    }
+
+    $payload = [
+      'model' => self::MODEL,
+      'messages' => $messages,
+      'temperature' => 0.2,
+      'stream' => true,
+    ];
+    $response = Http::withToken($apiKey)
+      ->timeout(90)
+      ->withOptions(['stream' => true])
+      ->post(self::API_URL, $payload);
+
+    if (!$response->successful()) {
+      throw new \RuntimeException('AI API streaming returned HTTP ' . $response->status() . ': ' . $response->body());
+    }
+
+    $body = $response->toPsrResponse()->getBody();
+    $content = '';
+    $buffer = '';
+    while (!$body->eof()) {
+      $buffer .= $body->read(8192);
+      while (($newline = strpos($buffer, "\n")) !== false) {
+        $line = trim(substr($buffer, 0, $newline));
+        $buffer = substr($buffer, $newline + 1);
+        if ($line === '' || !str_starts_with($line, 'data:')) continue;
+        $data = trim(substr($line, 5));
+        if ($data === '[DONE]') break 2;
+        $json = json_decode($data, true);
+        $delta = $json['choices'][0]['delta']['content'] ?? null;
+        if (is_string($delta) && $delta !== '') {
+          $content .= $delta;
+          $onDelta($delta);
+        }
+      }
+    }
+    if (trim($content) === '') throw new \RuntimeException('AI API stream had no message content.');
+    return trim($content);
+  }
+
   private function requestRaw(array $messages, bool $jsonResponse = false): string
   {
     $apiKey = config('services.chat_api.key');

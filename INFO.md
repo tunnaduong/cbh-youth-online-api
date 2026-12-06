@@ -115,6 +115,8 @@ Cache note: the web-session handoff, two-factor login challenges and emailed cod
 
 ## Recent work (newest first)
 
+- **Yoyo AI token streaming (`AiStream`, `AiChatService::streamRaw`, `GenerateAiChatReply`)**: proxy requests send `stream: true`; each SSE delta is broadcast immediately so web/app render a live answer bubble, while the persisted `message.sent` remains the authoritative final copy.
+
 - **Admin AI moderation & topics sorting by newest (`created_at`)** (`ModerationController::index`, `AdminPanelController::topics`, `tests/Unit/AdminListSortingTest.php`; `php -l` & PHPUnit 2/2 passed; no migration): updated `GET /v1.0/admin/moderation` (previously hardcoded `created_at asc`) and `GET /v1.0/admin/topics` (previously `id desc`) to accept `?sort=newest|oldest` (defaulting to `newest`: `orderBy('created_at', 'desc')->orderBy('id', 'desc')`).
 
 - **Universal December CBH Wrapped & `@yoyo.ai` comment mentions** (`WrappedStatsService`, `WrappedController`, `SendWrappedEmail`, `TopicsController`, `tests/Unit/WrappedSeasonTest.php`; not run locally — no PHP CLI): removed hardcoded `2026` defaults/persona strings and added `isWrappedSeason()` / `activeWrappedYear()` (December in `Asia/Ho_Chi_Minh`); removed `where('is_ai', false)` from `TopicsController` mention resolution so `@yoyo.ai` highlights like a real user (notifications to AI remain skipped).

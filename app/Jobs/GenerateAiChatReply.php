@@ -2,8 +2,10 @@
 
 namespace App\Jobs;
 
+use App\Events\AiStream;
 use App\Events\AiTyping;
 use App\Http\Controllers\ChatController;
+use Illuminate\Support\Str;
 use App\Models\AuthAccount;
 use App\Models\Conversation;
 use App\Models\Message;
@@ -54,19 +56,25 @@ class GenerateAiChatReply implements ShouldQueue
       return;
     }
 
-    // Fire the AI's "typing" indicator now, since the Groq call below can
-    // take several seconds - the AI has no client to whisper the way humans
-    // do (see ChatProvider.js/ChatSocketContext.js), so this is a real
-    // broadcast instead. Always stopped in `finally`, including on error,
-    // so a failed job never leaves a stuck indicator.
-    broadcast(new AiTyping($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), true));
+    $streamId = (string) Str::uuid();
+    $isStreamed = $this->mode === 'ai';
+
+    // Streamed AI replies replace the old typing-only wait with a live
+    // assistant bubble. Non-chat support modes keep the existing indicator.
+    if ($isStreamed) {
+      broadcast(new AiStream($conversation->id, $streamId, $aiAccount->id, $aiAccount->avatarUrl()));
+    } else {
+      broadcast(new AiTyping($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), true));
+    }
 
     try {
       try {
         $result = match ($this->mode) {
           'summary' => $this->runSummary($aiChatService, $conversation, $triggerMessage),
           'shop' => $this->runShopSupport($aiChatService, $conversation, $triggerMessage),
-          default => $this->runAsk($aiChatService, $triggerMessage),
+          default => $this->runAsk($aiChatService, $triggerMessage, function (string $delta) use ($conversation, $aiAccount, $streamId) {
+            broadcast(new AiStream($conversation->id, $streamId, $aiAccount->id, $aiAccount->avatarUrl(), $delta));
+          }),
         };
       } catch (\Throwable $e) {
         Log::error('GenerateAiChatReply failed: ' . $e->getMessage());
@@ -89,6 +97,9 @@ class GenerateAiChatReply implements ShouldQueue
 
       $chatController = app(ChatController::class);
       $chatController->broadcastAiMessage($conversation, $aiMessage, $aiAccount);
+      if ($isStreamed) {
+        broadcast(new AiStream($conversation->id, $streamId, $aiAccount->id, $aiAccount->avatarUrl(), '', true));
+      }
 
       // Optional: the AI can also react to the original message it was called
       // on (its own choice, expressed via the "[REACT:type]" marker parsed out
@@ -97,8 +108,15 @@ class GenerateAiChatReply implements ShouldQueue
       if ($result['reaction']) {
         $chatController->reactAsAi($triggerMessage, $aiAccount, $result['reaction']);
       }
+    } catch (\Throwable $e) {
+      if ($isStreamed) {
+        broadcast(new AiStream($conversation->id, $streamId, $aiAccount->id, $aiAccount->avatarUrl(), '', true));
+      }
+      throw $e;
     } finally {
-      broadcast(new AiTyping($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), false));
+      if (!$isStreamed) {
+        broadcast(new AiTyping($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), false));
+      }
     }
   }
 
@@ -625,7 +643,7 @@ class GenerateAiChatReply implements ShouldQueue
   /**
    * @return array{content: string, reaction: ?string}
    */
-  private function runAsk(AiChatService $aiChatService, Message $triggerMessage): array
+  private function runAsk(AiChatService $aiChatService, Message $triggerMessage, ?callable $onDelta = null): array
   {
     $repliedTo = $triggerMessage->replyTo;
     if ($repliedTo && $repliedTo->is_recalled) {
@@ -659,7 +677,7 @@ class GenerateAiChatReply implements ShouldQueue
     $question = $question !== '' ? $question : ($triggerMessage->content ?? '');
     $conversationInfo = $this->buildConversationInfo($conversation);
 
-    $result = $aiChatService->askAi($chain, $question, $conversationInfo);
+    $result = $aiChatService->askAi($chain, $question, $conversationInfo, null, $onDelta);
 
     // The assistant asked to read what the school's account has posted: look
     // it up and ask once more with the answer. One lookup per reply.
