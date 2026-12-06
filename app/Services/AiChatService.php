@@ -714,7 +714,8 @@ PROMPT;
     $content = '';
     $buffer = '';
     $sawDone = false;
-    while (!$body->eof()) {
+    try {
+      while (!$body->eof()) {
       $buffer .= $body->read(8192);
       while (($newline = strpos($buffer, "\n")) !== false) {
         $line = trim(substr($buffer, 0, $newline));
@@ -744,6 +745,15 @@ PROMPT;
           $sanitize($whole);
         }
       }
+      }
+    } catch (\Throwable $e) {
+      // The connection dropped mid-answer. Nothing has been shown yet (the
+      // reveal only happens once the answer is complete), so one plain
+      // request still gets the user a usable reply.
+      Log::warning('AI stream read failed; retrying without streaming: ' . $e->getMessage());
+      $content = $this->requestRaw($messages);
+      $sanitize($content, true);
+      return $content;
     }
     unset($sawDone);
 
