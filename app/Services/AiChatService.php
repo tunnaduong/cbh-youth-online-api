@@ -678,7 +678,7 @@ PROMPT;
 
     try {
       $response = Http::withToken($apiKey)
-        ->timeout(90)
+        ->timeout(150)
         ->withOptions(['stream' => true])
         ->post(self::API_URL, $payload);
     } catch (\Throwable $e) {

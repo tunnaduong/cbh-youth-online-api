@@ -26,7 +26,7 @@ class GenerateAiChatReply implements ShouldQueue
 {
   use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-  public int $timeout = 90;
+  public int $timeout = 180;
   public int $tries = 1;
 
   /**
@@ -59,32 +59,9 @@ class GenerateAiChatReply implements ShouldQueue
     $streamId = (string) Str::uuid();
     $isStreamed = $this->mode === 'ai';
 
-    // Deltas are coalesced into ~10 broadcasts per second: the proxy can
-    // emit many tiny chunks and each broadcast is an HTTP call to Reverb.
-    $pendingDelta = '';
-    $lastFlushAt = 0.0;
-    $flushDelta = function (bool $force = false) use (&$pendingDelta, &$lastFlushAt, $conversation, $aiAccount, $streamId) {
-      if ($pendingDelta === '') {
-        return;
-      }
-      $now = microtime(true);
-      if (!$force && $now - $lastFlushAt < 0.1) {
-        return;
-      }
-      $delta = $pendingDelta;
-      $pendingDelta = '';
-      $lastFlushAt = $now;
-      $this->broadcastStream($conversation->id, $streamId, $aiAccount, $delta);
-    };
-    $streamReset = function () use (&$pendingDelta, $conversation, $aiAccount, $streamId) {
-      // A second pass (school lookup) replaces what the first pass showed.
-      $pendingDelta = '';
-      $this->broadcastStream($conversation->id, $streamId, $aiAccount, '', false, true);
-    };
-
     // Streamed AI replies replace the old typing-only wait with a live
-    // assistant bubble ("Đang tạo..." until the first token). Non-chat
-    // support modes keep the existing typing indicator.
+    // assistant bubble ("Đang tạo..."). Non-chat support modes keep the
+    // existing typing indicator.
     if ($isStreamed) {
       $this->broadcastStream($conversation->id, $streamId, $aiAccount);
     } else {
@@ -96,21 +73,22 @@ class GenerateAiChatReply implements ShouldQueue
         $result = match ($this->mode) {
           'summary' => $this->runSummary($aiChatService, $conversation, $triggerMessage),
           'shop' => $this->runShopSupport($aiChatService, $conversation, $triggerMessage),
+          // The proxy is asked for a stream (stream: true, see
+          // AiChatService::streamRaw), but the model service buffers the
+          // whole answer and hands it over in one chunk - so nothing is
+          // broadcast from this callback. The finished text is paced out by
+          // replayStream() below instead, which looks the same to the user
+          // and does not depend on how the backend chooses to chunk.
           default => $this->runAsk(
             $aiChatService,
             $triggerMessage,
-            function (string $delta) use (&$pendingDelta, $flushDelta) {
-              $pendingDelta .= $delta;
-              $flushDelta();
-            },
-            $streamReset
+            $isStreamed ? static function (string $delta): void {} : null
           ),
         };
       } catch (\Throwable $e) {
         Log::error('GenerateAiChatReply failed: ' . $e->getMessage());
         $result = ['content' => 'Xin lỗi, hiện tại AI đang gặp sự cố và không thể trả lời. Vui lòng thử lại sau.', 'reaction' => null];
       }
-      $flushDelta(true);
 
       $aiMessage = Message::create([
         'conversation_id' => $conversation->id,
@@ -125,6 +103,13 @@ class GenerateAiChatReply implements ShouldQueue
         // for every answer.
         'reply_to_message_id' => $this->mode === 'shop' ? null : $triggerMessage->id,
       ]);
+
+      // Reveal the finished answer token-by-token before announcing it:
+      // the bubble the user is watching fills in, then message.sent swaps in
+      // the authoritative copy.
+      if ($isStreamed) {
+        $this->replayStream($conversation->id, $streamId, $aiAccount, (string) $result['content']);
+      }
 
       $chatController = app(ChatController::class);
       $chatController->broadcastAiMessage($conversation, $aiMessage, $aiAccount);
@@ -147,6 +132,33 @@ class GenerateAiChatReply implements ShouldQueue
     } finally {
       if (!$isStreamed) {
         broadcast(new AiTyping($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), false));
+      }
+    }
+  }
+
+  /**
+   * Paced reveal of the finished answer in the live bubble. The model
+   * service hands Gemini's output over in one chunk, so the tokens are
+   * split here (~120 pieces at most, 40ms apart - about 5s for a long
+   * answer, less for a short one).
+   */
+  private function replayStream(int $conversationId, string $streamId, AuthAccount $aiAccount, string $content): void
+  {
+    $content = trim($content);
+    if ($content === '') {
+      return;
+    }
+
+    $total = mb_strlen($content, 'UTF-8');
+    $pieceCount = max(1, min(120, (int) ceil($total / 3)));
+    $pieceLength = max(1, (int) ceil($total / $pieceCount));
+    $sleepUs = (int) min(40000, 6_000_000 / $pieceCount);
+
+    for ($at = 0; $at < $total; $at += $pieceLength) {
+      $piece = mb_substr($content, $at, $pieceLength, 'UTF-8');
+      $this->broadcastStream($conversationId, $streamId, $aiAccount, $piece);
+      if ($sleepUs > 0) {
+        usleep($sleepUs);
       }
     }
   }
@@ -688,7 +700,7 @@ class GenerateAiChatReply implements ShouldQueue
   /**
    * @return array{content: string, reaction: ?string}
    */
-  private function runAsk(AiChatService $aiChatService, Message $triggerMessage, ?callable $onDelta = null, ?callable $onReset = null): array
+  private function runAsk(AiChatService $aiChatService, Message $triggerMessage, ?callable $onDelta = null): array
   {
     $repliedTo = $triggerMessage->replyTo;
     if ($repliedTo && $repliedTo->is_recalled) {
@@ -727,11 +739,6 @@ class GenerateAiChatReply implements ShouldQueue
     // The assistant asked to read what the school's account has posted: look
     // it up and ask once more with the answer. One lookup per reply.
     if (!empty($result['school_query'])) {
-      // What the first pass streamed (if anything) was just the model asking
-      // to look something up - clear it before the real answer streams in.
-      if ($onReset) {
-        $onReset();
-      }
       $result = $aiChatService->askAi(
         $chain,
         $question,
