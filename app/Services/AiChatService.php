@@ -696,7 +696,7 @@ PROMPT;
     $sawDone = false;
     $deltaError = null;
     $noFirstToken = false;
-    $firstTokenTimeout = (float) config('services.chat_api.first_token_timeout', 6);
+    $firstTokenTimeout = (float) config('services.chat_api.first_token_timeout', 4);
     $canFallBack = !empty(config('services.gemini.keys', []));
 
     $handleLine = function (string $line) use (&$content, &$sawDone, &$deltaError, $sanitize): void {

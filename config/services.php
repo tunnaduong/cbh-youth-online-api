@@ -109,7 +109,7 @@ return [
     // Seconds to wait for the proxy's first word before the reply streams
     // from the official Gemini API instead (Gemini's web app often stalls
     // 20-60 s before answering). 0 = always wait for the proxy.
-    'first_token_timeout' => is_numeric(env('CYO_AI_FIRST_TOKEN_TIMEOUT')) ? (float) env('CYO_AI_FIRST_TOKEN_TIMEOUT') : 6.0,
+    'first_token_timeout' => is_numeric(env('CYO_AI_FIRST_TOKEN_TIMEOUT')) ? (float) env('CYO_AI_FIRST_TOKEN_TIMEOUT') : 4.0,
   ],
 
   'image_moderation' => [
