@@ -628,6 +628,16 @@ Route::prefix('v1.0')->group(function () {
       Route::patch('/topics/{id}', 'updateTopic');
       Route::delete('/topics/{id}', 'deleteTopic');
 
+      Route::get('/forum/categories', [\App\Http\Controllers\Admin\ForumCategoryController::class, 'index']);
+      Route::post('/forum/categories', [\App\Http\Controllers\Admin\ForumCategoryController::class, 'store']);
+      Route::put('/forum/categories/{category}', [\App\Http\Controllers\Admin\ForumCategoryController::class, 'update']);
+      Route::delete('/forum/categories/{category}', [\App\Http\Controllers\Admin\ForumCategoryController::class, 'destroy']);
+
+      Route::get('/forum/subforums', [\App\Http\Controllers\Admin\ForumSubforumController::class, 'index']);
+      Route::post('/forum/subforums', [\App\Http\Controllers\Admin\ForumSubforumController::class, 'store']);
+      Route::put('/forum/subforums/{subforum}', [\App\Http\Controllers\Admin\ForumSubforumController::class, 'update']);
+      Route::delete('/forum/subforums/{subforum}', [\App\Http\Controllers\Admin\ForumSubforumController::class, 'destroy']);
+
       Route::get('/comments', 'comments');
       Route::delete('/comments/{id}', 'deleteComment');
 
