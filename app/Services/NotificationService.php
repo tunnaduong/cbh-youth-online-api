@@ -1034,6 +1034,14 @@ class NotificationService
       return null;
     }
 
+    // Yoyo AI answers every message by quoting it, so a "Yoyo đã trả lời tin
+    // nhắn của bạn" notification would pile up after every single turn. The
+    // reply already shows in the chat (and its chat push), so AI accounts
+    // never create this notification.
+    if (\App\Models\AuthAccount::whereKey($actorId)->value('is_ai')) {
+      return null;
+    }
+
     if (!self::shouldNotify($originalMessage->user_id, 'message_replied')) {
       return null;
     }
