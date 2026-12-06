@@ -649,25 +649,23 @@ PROMPT;
   }
 
   /**
-   * The model's reply exactly as it came back (trimmed), before any of the
-   * clean-up passes. Supports primary CYO_AI_API proxy with automatic fallback
-   * to Google AI Studio Gemini API (GEMINI_1..5) if proxy fails or is not configured.
-   *
-   * @param  array  $messages
-   * @param  bool  $jsonResponse
-   * @return string
-   */
-  /**
    * Stream plain-text tokens from the primary chat proxy. The caller owns
    * post-processing and persistence; this method only emits model deltas.
-   * @param callable(string): void $onDelta
+   *
+   * The raw text (markers included) is returned so the caller can still act
+   * on [SCHOOL:..] / [REACT:..] exactly as it does for a non-streamed reply;
+   * only the text handed to $onDelta is cleaned for display.
+   *
+   * @param callable(string, bool=): void $onDelta
    */
   public function streamRaw(array $messages, callable $onDelta): string
   {
     $apiKey = config('services.chat_api.key');
+    $sanitize = $this->makeStreamSanitizer($onDelta);
+
     if (empty($apiKey)) {
       $content = $this->requestRaw($messages);
-      $onDelta($content);
+      $sanitize($content, true);
       return $content;
     }
 
@@ -677,36 +675,140 @@ PROMPT;
       'temperature' => 0.2,
       'stream' => true,
     ];
-    $response = Http::withToken($apiKey)
-      ->timeout(90)
-      ->withOptions(['stream' => true])
-      ->post(self::API_URL, $payload);
+
+    try {
+      $response = Http::withToken($apiKey)
+        ->timeout(90)
+        ->withOptions(['stream' => true])
+        ->post(self::API_URL, $payload);
+    } catch (\Throwable $e) {
+      Log::warning('AI stream request failed; retrying without streaming: ' . $e->getMessage());
+      $content = $this->requestRaw($messages);
+      $sanitize($content, true);
+      return $content;
+    }
 
     if (!$response->successful()) {
-      throw new \RuntimeException('AI API streaming returned HTTP ' . $response->status() . ': ' . $response->body());
+      // The proxy may not accept stream:true at all (or be rate limited) -
+      // one plain request still gets the user an answer, just without the
+      // token-by-token reveal.
+      Log::warning('AI stream returned HTTP ' . $response->status() . '; retrying without streaming.');
+      $content = $this->requestRaw($messages);
+      $sanitize($content, true);
+      return $content;
+    }
+
+    // Some proxies ignore stream:true and answer with one plain JSON body.
+    $contentType = (string) $response->header('Content-Type');
+    if (!str_contains($contentType, 'event-stream')) {
+      $json = json_decode($response->body(), true);
+      $text = $json['choices'][0]['message']['content'] ?? $json['choices'][0]['delta']['content'] ?? null;
+      if (!is_string($text) || trim($text) === '') {
+        throw new \RuntimeException('AI API stream returned no message content.');
+      }
+      $sanitize($text, true);
+      return trim($text);
     }
 
     $body = $response->toPsrResponse()->getBody();
     $content = '';
     $buffer = '';
+    $sawDone = false;
     while (!$body->eof()) {
       $buffer .= $body->read(8192);
       while (($newline = strpos($buffer, "\n")) !== false) {
         $line = trim(substr($buffer, 0, $newline));
         $buffer = substr($buffer, $newline + 1);
-        if ($line === '' || !str_starts_with($line, 'data:')) continue;
+        if ($line === '' || !str_starts_with($line, 'data:')) {
+          continue;
+        }
         $data = trim(substr($line, 5));
-        if ($data === '[DONE]') break 2;
+        if ($data === '[DONE]') {
+          $sawDone = true;
+          break 2;
+        }
         $json = json_decode($data, true);
+        if (!is_array($json)) {
+          continue;
+        }
         $delta = $json['choices'][0]['delta']['content'] ?? null;
         if (is_string($delta) && $delta !== '') {
           $content .= $delta;
-          $onDelta($delta);
+          $sanitize($delta);
+          continue;
+        }
+        // A proxy that sends one full message instead of deltas.
+        $whole = $json['choices'][0]['message']['content'] ?? null;
+        if ($content === '' && is_string($whole) && $whole !== '') {
+          $content .= $whole;
+          $sanitize($whole);
         }
       }
     }
-    if (trim($content) === '') throw new \RuntimeException('AI API stream had no message content.');
+    unset($sawDone);
+
+    // Emit whatever the sanitizer was still holding (an incomplete marker is
+    // dropped here, never shown).
+    $sanitize('', true);
+
+    if (trim($content) === '') {
+      throw new \RuntimeException('AI API stream had no message content.');
+    }
+
     return trim($content);
+  }
+
+  /**
+   * Build the callback that turns raw model text into display-safe deltas:
+   * [REACT:..] / [SCHOOL:..] markers never reach the bubble, and a marker
+   * that is still incomplete at the end of a chunk is held back until the
+   * next chunk completes it (or proves it ordinary text).
+   *
+   * @param  callable(string, bool=): void  $onDelta
+   * @return callable(string, bool=): void
+   */
+  private function makeStreamSanitizer(callable $onDelta): callable
+  {
+    $pending = '';
+
+    return function (string $text, bool $final = false) use (&$pending, $onDelta): void {
+      $pending .= $text;
+
+      // Complete markers can be removed wherever they appear.
+      $pending = preg_replace('/\[(?:SCHOOL|REACT):[^\]]*\]/iu', '', $pending);
+
+      if ($final) {
+        // A marker truncated by the end of the answer is dropped too.
+        $pending = preg_replace('/\[(?:SCHOOL|REACT):[^\]]*$/iu', '', $pending);
+        if ($pending !== '') {
+          $onDelta($pending);
+          $pending = '';
+        }
+        return;
+      }
+
+      $hold = 0;
+      $pos = strrpos($pending, '[');
+      if ($pos !== false) {
+        $tail = substr($pending, $pos);
+        if (!str_contains($tail, ']')) {
+          $head = strtoupper(substr($tail, 1));
+          foreach (['SCHOOL:', 'REACT:'] as $marker) {
+            if ($head === '' || str_starts_with($marker, $head) || str_starts_with($head, $marker)) {
+              $hold = strlen($tail);
+              break;
+            }
+          }
+        }
+      }
+
+      $safe = $hold > 0 ? substr($pending, 0, -$hold) : $pending;
+      if ($safe === '') {
+        return;
+      }
+      $pending = $hold > 0 ? substr($pending, -$hold) : '';
+      $onDelta($safe);
+    };
   }
 
   private function requestRaw(array $messages, bool $jsonResponse = false): string

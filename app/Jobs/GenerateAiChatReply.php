@@ -59,10 +59,34 @@ class GenerateAiChatReply implements ShouldQueue
     $streamId = (string) Str::uuid();
     $isStreamed = $this->mode === 'ai';
 
+    // Deltas are coalesced into ~10 broadcasts per second: the proxy can
+    // emit many tiny chunks and each broadcast is an HTTP call to Reverb.
+    $pendingDelta = '';
+    $lastFlushAt = 0.0;
+    $flushDelta = function (bool $force = false) use (&$pendingDelta, &$lastFlushAt, $conversation, $aiAccount, $streamId) {
+      if ($pendingDelta === '') {
+        return;
+      }
+      $now = microtime(true);
+      if (!$force && $now - $lastFlushAt < 0.1) {
+        return;
+      }
+      $delta = $pendingDelta;
+      $pendingDelta = '';
+      $lastFlushAt = $now;
+      $this->broadcastStream($conversation->id, $streamId, $aiAccount, $delta);
+    };
+    $streamReset = function () use (&$pendingDelta, $conversation, $aiAccount, $streamId) {
+      // A second pass (school lookup) replaces what the first pass showed.
+      $pendingDelta = '';
+      $this->broadcastStream($conversation->id, $streamId, $aiAccount, '', false, true);
+    };
+
     // Streamed AI replies replace the old typing-only wait with a live
-    // assistant bubble. Non-chat support modes keep the existing indicator.
+    // assistant bubble ("Đang tạo..." until the first token). Non-chat
+    // support modes keep the existing typing indicator.
     if ($isStreamed) {
-      broadcast(new AiStream($conversation->id, $streamId, $aiAccount->id, $aiAccount->avatarUrl()));
+      $this->broadcastStream($conversation->id, $streamId, $aiAccount);
     } else {
       broadcast(new AiTyping($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), true));
     }
@@ -72,14 +96,21 @@ class GenerateAiChatReply implements ShouldQueue
         $result = match ($this->mode) {
           'summary' => $this->runSummary($aiChatService, $conversation, $triggerMessage),
           'shop' => $this->runShopSupport($aiChatService, $conversation, $triggerMessage),
-          default => $this->runAsk($aiChatService, $triggerMessage, function (string $delta) use ($conversation, $aiAccount, $streamId) {
-            broadcast(new AiStream($conversation->id, $streamId, $aiAccount->id, $aiAccount->avatarUrl(), $delta));
-          }),
+          default => $this->runAsk(
+            $aiChatService,
+            $triggerMessage,
+            function (string $delta) use (&$pendingDelta, $flushDelta) {
+              $pendingDelta .= $delta;
+              $flushDelta();
+            },
+            $streamReset
+          ),
         };
       } catch (\Throwable $e) {
         Log::error('GenerateAiChatReply failed: ' . $e->getMessage());
         $result = ['content' => 'Xin lỗi, hiện tại AI đang gặp sự cố và không thể trả lời. Vui lòng thử lại sau.', 'reaction' => null];
       }
+      $flushDelta(true);
 
       $aiMessage = Message::create([
         'conversation_id' => $conversation->id,
@@ -98,7 +129,7 @@ class GenerateAiChatReply implements ShouldQueue
       $chatController = app(ChatController::class);
       $chatController->broadcastAiMessage($conversation, $aiMessage, $aiAccount);
       if ($isStreamed) {
-        broadcast(new AiStream($conversation->id, $streamId, $aiAccount->id, $aiAccount->avatarUrl(), '', true));
+        $this->broadcastStream($conversation->id, $streamId, $aiAccount, '', true);
       }
 
       // Optional: the AI can also react to the original message it was called
@@ -110,13 +141,27 @@ class GenerateAiChatReply implements ShouldQueue
       }
     } catch (\Throwable $e) {
       if ($isStreamed) {
-        broadcast(new AiStream($conversation->id, $streamId, $aiAccount->id, $aiAccount->avatarUrl(), '', true));
+        $this->broadcastStream($conversation->id, $streamId, $aiAccount, '', true);
       }
       throw $e;
     } finally {
       if (!$isStreamed) {
         broadcast(new AiTyping($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), false));
       }
+    }
+  }
+
+  /**
+   * A failed Reverb broadcast must never abort the reply itself: the answer
+   * is still persisted and reaches the client through message.sent, it just
+   * loses the live reveal.
+   */
+  private function broadcastStream(int $conversationId, string $streamId, AuthAccount $aiAccount, string $delta = '', bool $done = false, bool $reset = false): void
+  {
+    try {
+      broadcast(new AiStream($conversationId, $streamId, $aiAccount->id, $aiAccount->avatarUrl(), $delta, $done, $reset));
+    } catch (\Throwable $e) {
+      Log::warning('AiStream broadcast failed: ' . $e->getMessage());
     }
   }
 
@@ -643,7 +688,7 @@ class GenerateAiChatReply implements ShouldQueue
   /**
    * @return array{content: string, reaction: ?string}
    */
-  private function runAsk(AiChatService $aiChatService, Message $triggerMessage, ?callable $onDelta = null): array
+  private function runAsk(AiChatService $aiChatService, Message $triggerMessage, ?callable $onDelta = null, ?callable $onReset = null): array
   {
     $repliedTo = $triggerMessage->replyTo;
     if ($repliedTo && $repliedTo->is_recalled) {
@@ -682,11 +727,17 @@ class GenerateAiChatReply implements ShouldQueue
     // The assistant asked to read what the school's account has posted: look
     // it up and ask once more with the answer. One lookup per reply.
     if (!empty($result['school_query'])) {
+      // What the first pass streamed (if anything) was just the model asking
+      // to look something up - clear it before the real answer streams in.
+      if ($onReset) {
+        $onReset();
+      }
       $result = $aiChatService->askAi(
         $chain,
         $question,
         $conversationInfo,
-        $this->describeSchoolLookup($result['school_query'])
+        $this->describeSchoolLookup($result['school_query']),
+        $onDelta
       );
     }
 

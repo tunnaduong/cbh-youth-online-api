@@ -20,7 +20,7 @@ class AiStream implements ShouldBroadcastNow
     public ?string $avatarUrl,
     public string $delta = '',
     public bool $done = false,
-    public ?array $message = null,
+    public bool $reset = false,
   ) {}
 
   public function broadcastOn()
@@ -42,7 +42,7 @@ class AiStream implements ShouldBroadcastNow
       'avatar_url' => $this->avatarUrl,
       'delta' => $this->delta,
       'done' => $this->done,
-      'message' => $this->message,
+      'reset' => $this->reset,
     ];
   }
 }
