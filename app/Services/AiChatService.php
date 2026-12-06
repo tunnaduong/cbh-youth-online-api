@@ -662,6 +662,13 @@ PROMPT;
    * closed the socket. A write callback sees each chunk the moment it
    * arrives, and stops the transfer at [DONE] instead of waiting for EOF.
    *
+   * The proxy drives Gemini's free web app, which often sits 20-60 s before
+   * the first word (Google queueing that one account; measured on prod, the
+   * HTTP response starts in 0.3 s and the text comes 2-60 s later). When no
+   * text has come after services.chat_api.first_token_timeout seconds, the
+   * proxy request is dropped and the reply streams from the official Gemini
+   * API instead (GEMINI_1..5 keys, first word in ~1 s).
+   *
    * @param callable(string, bool=): void $onDelta  ($delta, $reset): a
    *   reset means "drop what was shown so far" (the answer is redone).
    */
@@ -688,6 +695,9 @@ PROMPT;
     $plainBody = '';
     $sawDone = false;
     $deltaError = null;
+    $noFirstToken = false;
+    $firstTokenTimeout = (float) config('services.chat_api.first_token_timeout', 6);
+    $canFallBack = !empty(config('services.gemini.keys', []));
 
     $handleLine = function (string $line) use (&$content, &$sawDone, &$deltaError, $sanitize): void {
       if ($line === '' || !str_starts_with($line, 'data:')) {
@@ -720,6 +730,7 @@ PROMPT;
       }
     };
 
+    $startedAt = microtime(true);
     $ch = curl_init($this->apiUrl());
     curl_setopt_array($ch, [
       CURLOPT_POST => true,
@@ -735,6 +746,16 @@ PROMPT;
       // a dead stream, not a slow model.
       CURLOPT_LOW_SPEED_LIMIT => 1,
       CURLOPT_LOW_SPEED_TIME => 90,
+      // Give up on the proxy when it has not sent a word in time and the
+      // official API can take over (see the doc block).
+      CURLOPT_NOPROGRESS => !($canFallBack && $firstTokenTimeout > 0),
+      CURLOPT_XFERINFOFUNCTION => function () use (&$content, &$noFirstToken, &$startedAt, $firstTokenTimeout): int {
+        if ($content === '' && microtime(true) - $startedAt > $firstTokenTimeout) {
+          $noFirstToken = true;
+          return 1;
+        }
+        return 0;
+      },
       CURLOPT_WRITEFUNCTION => function ($ch, string $chunk) use (&$buffer, &$plainBody, &$sawDone, $handleLine): int {
         $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         $type = (string) curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
@@ -758,7 +779,6 @@ PROMPT;
       },
     ]);
 
-    $startedAt = microtime(true);
     curl_exec($ch);
     $errno = curl_errno($ch);
     $error = curl_error($ch);
@@ -795,22 +815,148 @@ PROMPT;
       return trim($content);
     }
 
-    // Refused (HTTP error, rate limit), dead or cut off mid-answer: one
-    // plain request still gets the user a reply. Whatever was already shown
-    // is dropped first so the bubble does not mix two answers.
-    Log::warning(sprintf(
-      'AI stream failed (HTTP %d, curl %d %s, %d chars streamed); retrying without streaming.',
-      $status,
-      $errno,
-      $error,
-      mb_strlen($content)
-    ));
+    // Slow to start, refused (HTTP error, rate limit), dead or cut off
+    // mid-answer: the official API answers instead, and one plain request
+    // is the last resort. Whatever was already shown is dropped first so
+    // the bubble does not mix two answers.
+    if ($noFirstToken) {
+      Log::info(sprintf('AI proxy sent no text in %.0fs; switching to the Gemini API.', $firstTokenTimeout));
+    } else {
+      Log::warning(sprintf(
+        'AI stream failed (HTTP %d, curl %d %s, %d chars streamed); switching to the Gemini API.',
+        $status,
+        $errno,
+        $error,
+        mb_strlen($content)
+      ));
+    }
     if ($content !== '') {
       $onDelta('', true);
     }
+
+    $fallbackStartedAt = microtime(true);
+    $content = $this->streamFromGeminiApi($messages, $onDelta);
+    if ($content !== null) {
+      Log::info(sprintf(
+        'AI reply streamed from the Gemini API in %.1fs (%.1fs in all, %d chars).',
+        microtime(true) - $fallbackStartedAt,
+        microtime(true) - $startedAt,
+        mb_strlen($content)
+      ));
+      return $content;
+    }
+
     $content = $this->requestRaw($messages);
     $this->makeStreamSanitizer($onDelta)($content, true);
     return $content;
+  }
+
+  /**
+   * Stream a reply from the official Gemini API (streamGenerateContent,
+   * SSE), trying the GEMINI_1..5 keys in random order. Returns the raw text,
+   * or null when no key produced an answer - after a reset if something had
+   * already been shown.
+   *
+   * @param callable(string, bool=): void $onDelta
+   */
+  private function streamFromGeminiApi(array $messages, callable $onDelta): ?string
+  {
+    $keys = config('services.gemini.keys', []);
+    if (empty($keys) || !function_exists('curl_init')) {
+      return null;
+    }
+    shuffle($keys);
+
+    [$systemText, $contents] = $this->toGeminiContents($messages);
+    $body = ['contents' => $contents, 'generationConfig' => ['temperature' => 0.2]];
+    if ($systemText !== '') {
+      $body['systemInstruction'] = ['parts' => [['text' => $systemText]]];
+    }
+    $payload = json_encode($body, JSON_UNESCAPED_UNICODE);
+    $url = 'https://generativelanguage.googleapis.com/v1beta/models/'
+      . config('services.gemini.chat_model', 'gemini-2.5-flash')
+      . ':streamGenerateContent?alt=sse';
+
+    foreach (array_slice($keys, 0, 3) as $key) {
+      $sanitize = $this->makeStreamSanitizer($onDelta);
+      $content = '';
+      $buffer = '';
+      $errorBody = '';
+
+      $handleLine = function (string $line) use (&$content, $sanitize): void {
+        if (!str_starts_with($line, 'data:')) {
+          return;
+        }
+        $json = json_decode(trim(substr($line, 5)), true);
+        $parts = $json['candidates'][0]['content']['parts'] ?? [];
+        foreach (is_array($parts) ? $parts : [] as $part) {
+          $text = $part['text'] ?? null;
+          // Thought summaries are not part of the answer.
+          if (!is_string($text) || $text === '' || !empty($part['thought'])) {
+            continue;
+          }
+          $content .= $text;
+          try {
+            $sanitize($text);
+          } catch (\Throwable $e) {
+            // Best effort; the reply is still persisted.
+          }
+        }
+      };
+
+      $ch = curl_init($url);
+      curl_setopt_array($ch, [
+        CURLOPT_POST => true,
+        CURLOPT_POSTFIELDS => $payload,
+        CURLOPT_HTTPHEADER => [
+          'x-goog-api-key: ' . $key,
+          'Content-Type: application/json',
+          'Accept: text/event-stream',
+        ],
+        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_TIMEOUT => 90,
+        CURLOPT_LOW_SPEED_LIMIT => 1,
+        CURLOPT_LOW_SPEED_TIME => 45,
+        CURLOPT_WRITEFUNCTION => function ($ch, string $chunk) use (&$buffer, &$errorBody, $handleLine): int {
+          if ((int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE) !== 200) {
+            $errorBody .= $chunk;
+            return strlen($chunk);
+          }
+          $buffer .= $chunk;
+          while (($newline = strpos($buffer, "\n")) !== false) {
+            $line = trim(substr($buffer, 0, $newline));
+            $buffer = substr($buffer, $newline + 1);
+            $handleLine($line);
+          }
+          return strlen($chunk);
+        },
+      ]);
+      curl_exec($ch);
+      $errno = curl_errno($ch);
+      $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+      curl_close($ch);
+      if ($buffer !== '') {
+        $handleLine(trim($buffer));
+      }
+
+      if ($status === 200 && $errno === 0 && trim($content) !== '') {
+        $sanitize('', true);
+        return trim($content);
+      }
+
+      Log::warning(sprintf(
+        'Gemini API stream failed (HTTP %d, curl %d, %d chars): %s',
+        $status,
+        $errno,
+        mb_strlen($content),
+        mb_substr($errorBody, 0, 300)
+      ));
+      if ($content !== '') {
+        $onDelta('', true);
+      }
+    }
+
+    return null;
   }
 
   private function apiUrl(): string
@@ -917,6 +1063,36 @@ PROMPT;
     return preg_replace('/<\/?Elicitations?(?:Group)?\b[^>]*>/i', '', $text);
   }
 
+  /**
+   * OpenAI-style messages -> [system text, Gemini API `contents`].
+   *
+   * @return array{0: string, 1: array}
+   */
+  private function toGeminiContents(array $messages): array
+  {
+    $systemText = '';
+    $contents = [];
+    foreach ($messages as $msg) {
+      $role = $msg['role'] ?? 'user';
+      $text = (string) ($msg['content'] ?? '');
+      if ($role === 'system') {
+        $systemText .= ($systemText ? "\n\n" : '') . $text;
+      } else {
+        $contents[] = [
+          'role' => $role === 'assistant' ? 'model' : 'user',
+          'parts' => [['text' => $text]],
+        ];
+      }
+    }
+
+    if (empty($contents)) {
+      $contents[] = ['role' => 'user', 'parts' => [['text' => $systemText ?: 'Hello']]];
+      $systemText = '';
+    }
+
+    return [$systemText, $contents];
+  }
+
   private function requestRaw(array $messages, bool $jsonResponse = false): string
   {
     $apiKey = config('services.chat_api.key');
@@ -969,28 +1145,7 @@ PROMPT;
     if (!empty($geminiKeys)) {
       shuffle($geminiKeys);
 
-      $systemText = '';
-      $geminiContents = [];
-      foreach ($messages as $msg) {
-        $role = $msg['role'] ?? 'user';
-        $text = (string) ($msg['content'] ?? '');
-        if ($role === 'system') {
-          $systemText .= ($systemText ? "\n\n" : "") . $text;
-        } else {
-          $geminiContents[] = [
-            'role' => $role === 'assistant' ? 'model' : 'user',
-            'parts' => [['text' => $text]],
-          ];
-        }
-      }
-
-      if (empty($geminiContents)) {
-        $geminiContents[] = [
-          'role' => 'user',
-          'parts' => [['text' => $systemText ?: 'Hello']],
-        ];
-        $systemText = '';
-      }
+      [$systemText, $geminiContents] = $this->toGeminiContents($messages);
 
       $geminiUrl = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
 
