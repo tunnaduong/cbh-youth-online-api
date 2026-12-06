@@ -41,6 +41,7 @@ class ForumCategory extends Model
     'name',
     'slug',
     'description',
+    'seo_description',
     'arrange',
     'role_restriction',
     'background_image'
