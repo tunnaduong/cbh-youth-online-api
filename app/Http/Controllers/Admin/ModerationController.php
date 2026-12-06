@@ -15,12 +15,11 @@ class ModerationController extends Controller
 {
     /**
      * List moderation queue items.
-     * GET /api/admin/moderation?status=pending&type=topic&page=1
+     * GET /api/admin/moderation?status=pending&type=topic&sort=newest&page=1
      */
     public function index(Request $request)
     {
-        $query = ModerationQueue::with(['user:id,username'])
-            ->orderBy('created_at', 'asc');
+        $query = ModerationQueue::with(['user:id,username']);
 
         if ($request->status) {
             $query->where('status', $request->status);
@@ -29,6 +28,9 @@ class ModerationController extends Controller
         if ($request->type) {
             $query->where('content_type', $request->type);
         }
+
+        $direction = $request->input('sort') === 'oldest' ? 'asc' : 'desc';
+        $query->orderBy('created_at', $direction)->orderBy('id', $direction);
 
         $items = $query->paginate(min(max((int) $request->input('per_page', 20), 1), 100));
 

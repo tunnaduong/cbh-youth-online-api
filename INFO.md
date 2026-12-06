@@ -115,6 +115,8 @@ Cache note: the web-session handoff, two-factor login challenges and emailed cod
 
 ## Recent work (newest first)
 
+- **Admin AI moderation & topics sorting by newest (`created_at`)** (`ModerationController::index`, `AdminPanelController::topics`, `tests/Unit/AdminListSortingTest.php`; `php -l` & PHPUnit 2/2 passed; no migration): updated `GET /v1.0/admin/moderation` (previously hardcoded `created_at asc`) and `GET /v1.0/admin/topics` (previously `id desc`) to accept `?sort=newest|oldest` (defaulting to `newest`: `orderBy('created_at', 'desc')->orderBy('id', 'desc')`).
+
 - **Universal December CBH Wrapped & `@yoyo.ai` comment mentions** (`WrappedStatsService`, `WrappedController`, `SendWrappedEmail`, `TopicsController`, `tests/Unit/WrappedSeasonTest.php`; not run locally — no PHP CLI): removed hardcoded `2026` defaults/persona strings and added `isWrappedSeason()` / `activeWrappedYear()` (December in `Asia/Ho_Chi_Minh`); removed `where('is_ai', false)` from `TopicsController` mention resolution so `@yoyo.ai` highlights like a real user (notifications to AI remain skipped).
 - **Yoyo AI `/ai` & `/summary` in comments with post + comment context** (`GenerateCommentAiReply`, `AiChatService::replyToComment`, `TopicsController::updateComment`, `tests/Unit/GenerateCommentAiReplyTest.php`; not run locally — no PHP CLI): `isAddressedToAi()` now triggers on `/ai` and `/summary` in addition to `@yoyo.ai` and replies to Yoyo AI; `GenerateCommentAiReply` gathers both the reply ancestor chain (`threadWithIds`) and up to 10 (or 25 for `/summary`) recent approved comments on the post (`postCommentsContext`), and `updateComment()` dispatches `GenerateCommentAiReply::dispatchFor()` when an edited comment adds a trigger.
 

@@ -169,7 +169,11 @@ class AdminPanelController extends Controller
       $query->whereDate('created_at', '<=', $request->to_date);
     }
 
-    $topics = $query->orderByDesc('id')->paginate($this->perPage($request));
+    $direction = $request->input('sort') === 'oldest' ? 'asc' : 'desc';
+    $topics = $query
+      ->orderBy('created_at', $direction)
+      ->orderBy('id', $direction)
+      ->paginate($this->perPage($request));
     // Keep list payload light: the model appends content/document/video accessors.
     $topics->getCollection()->each->setAppends([]);
 
