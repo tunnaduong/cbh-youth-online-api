@@ -102,6 +102,10 @@ return [
     // endpoint. Quiz generation (QuizGenerationService) no longer uses this -
     // see 'gemini' below.
     'key' => env('CYO_AI_API'),
+    // Where AiChatService sends chat completions. Production runs the proxy
+    // on the same machine, so CYO_AI_API_URL can point at it directly
+    // (http://127.0.0.1:5674/v1/chat/completions) and skip Cloudflare.
+    'url' => env('CYO_AI_API_URL', 'https://chat-api.chuyenbienhoa.com/v1/chat/completions'),
   ],
 
   'image_moderation' => [

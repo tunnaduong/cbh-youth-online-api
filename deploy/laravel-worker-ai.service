@@ -1,0 +1,24 @@
+# Queue worker for Yoyo AI replies (GenerateAiChatReply runs on the "ai"
+# queue). Kept apart from laravel-worker.service so an answer never waits
+# behind image/video compression jobs on "default"; it also takes "default"
+# work when there is no AI job, so it is never idle while that queue backs up.
+#
+# Install on the server:
+#   sudo cp deploy/laravel-worker-ai.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now laravel-worker-ai
+[Unit]
+Description=Laravel Queue Worker (Yoyo AI)
+After=network.target
+
+[Service]
+User=root
+Group=root
+WorkingDirectory=/www/wwwroot/api.chuyenbienhoa.com
+# --sleep=1: the database driver polls; with the default 3 s a reply could
+# wait up to 3 s before it even starts. --timeout above the job's 180 s.
+ExecStart=php /www/wwwroot/api.chuyenbienhoa.com/artisan queue:work database --queue=ai,default --tries=1 --sleep=1 --timeout=200
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

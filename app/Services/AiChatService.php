@@ -188,7 +188,7 @@ PROMPT;
     }
     $raw = preg_replace('/\[SCHOOL:[^\]]*\]/iu', '', $raw);
 
-    [$content, $reaction] = $this->extractReaction($raw);
+    [$content, $reaction] = $this->extractReaction($this->stripElicitations($raw));
     $content = $this->stripModelIdentity($this->stripMarkdown($content));
 
     if (trim($content) === '' && $schoolQuery === null) {
@@ -656,116 +656,166 @@ PROMPT;
    * on [SCHOOL:..] / [REACT:..] exactly as it does for a non-streamed reply;
    * only the text handed to $onDelta is cleaned for display.
    *
-   * @param callable(string, bool=): void $onDelta
+   * Uses curl directly (not Guzzle's stream option): Guzzle's StreamHandler
+   * reads the body through PHP's http wrapper, which hands nothing over
+   * until 8 KB or EOF - every SSE chunk sat in a buffer until the proxy
+   * closed the socket. A write callback sees each chunk the moment it
+   * arrives, and stops the transfer at [DONE] instead of waiting for EOF.
+   *
+   * @param callable(string, bool=): void $onDelta  ($delta, $reset): a
+   *   reset means "drop what was shown so far" (the answer is redone).
    */
   public function streamRaw(array $messages, callable $onDelta): string
   {
     $apiKey = config('services.chat_api.key');
     $sanitize = $this->makeStreamSanitizer($onDelta);
 
-    if (empty($apiKey)) {
+    if (empty($apiKey) || !function_exists('curl_init')) {
       $content = $this->requestRaw($messages);
       $sanitize($content, true);
       return $content;
     }
 
-    $payload = [
+    $payload = json_encode([
       'model' => self::MODEL,
       'messages' => $messages,
       'temperature' => 0.2,
       'stream' => true,
-    ];
+    ], JSON_UNESCAPED_UNICODE);
 
-    try {
-      $response = Http::withToken($apiKey)
-        ->timeout(150)
-        ->withOptions(['stream' => true])
-        ->post(self::API_URL, $payload);
-    } catch (\Throwable $e) {
-      Log::warning('AI stream request failed; retrying without streaming: ' . $e->getMessage());
-      $content = $this->requestRaw($messages);
-      $sanitize($content, true);
-      return $content;
-    }
-
-    if (!$response->successful()) {
-      // The proxy may not accept stream:true at all (or be rate limited) -
-      // one plain request still gets the user an answer, just without the
-      // token-by-token reveal.
-      Log::warning('AI stream returned HTTP ' . $response->status() . '; retrying without streaming.');
-      $content = $this->requestRaw($messages);
-      $sanitize($content, true);
-      return $content;
-    }
-
-    // Some proxies ignore stream:true and answer with one plain JSON body.
-    $contentType = (string) $response->header('Content-Type');
-    if (!str_contains($contentType, 'event-stream')) {
-      $json = json_decode($response->body(), true);
-      $text = $json['choices'][0]['message']['content'] ?? $json['choices'][0]['delta']['content'] ?? null;
-      if (!is_string($text) || trim($text) === '') {
-        throw new \RuntimeException('AI API stream returned no message content.');
-      }
-      $sanitize($text, true);
-      return trim($text);
-    }
-
-    $body = $response->toPsrResponse()->getBody();
     $content = '';
     $buffer = '';
+    $plainBody = '';
     $sawDone = false;
-    try {
-      while (!$body->eof()) {
-      $buffer .= $body->read(8192);
-      while (($newline = strpos($buffer, "\n")) !== false) {
-        $line = trim(substr($buffer, 0, $newline));
-        $buffer = substr($buffer, $newline + 1);
-        if ($line === '' || !str_starts_with($line, 'data:')) {
-          continue;
-        }
-        $data = trim(substr($line, 5));
-        if ($data === '[DONE]') {
-          $sawDone = true;
-          break 2;
-        }
-        $json = json_decode($data, true);
-        if (!is_array($json)) {
-          continue;
-        }
-        $delta = $json['choices'][0]['delta']['content'] ?? null;
-        if (is_string($delta) && $delta !== '') {
-          $content .= $delta;
-          $sanitize($delta);
-          continue;
-        }
+    $deltaError = null;
+
+    $handleLine = function (string $line) use (&$content, &$sawDone, &$deltaError, $sanitize): void {
+      if ($line === '' || !str_starts_with($line, 'data:')) {
+        return;
+      }
+      $data = trim(substr($line, 5));
+      if ($data === '[DONE]') {
+        $sawDone = true;
+        return;
+      }
+      $json = json_decode($data, true);
+      if (!is_array($json)) {
+        return;
+      }
+      $delta = $json['choices'][0]['delta']['content'] ?? null;
+      if (!is_string($delta) || $delta === '') {
         // A proxy that sends one full message instead of deltas.
         $whole = $json['choices'][0]['message']['content'] ?? null;
-        if ($content === '' && is_string($whole) && $whole !== '') {
-          $content .= $whole;
-          $sanitize($whole);
+        $delta = ($content === '' && is_string($whole)) ? $whole : '';
+      }
+      if ($delta === '') {
+        return;
+      }
+      $content .= $delta;
+      try {
+        $sanitize($delta);
+      } catch (\Throwable $e) {
+        // Showing the delta is best effort; the reply is still persisted.
+        $deltaError ??= $e;
+      }
+    };
+
+    $ch = curl_init($this->apiUrl());
+    curl_setopt_array($ch, [
+      CURLOPT_POST => true,
+      CURLOPT_POSTFIELDS => $payload,
+      CURLOPT_HTTPHEADER => [
+        'Authorization: Bearer ' . $apiKey,
+        'Content-Type: application/json',
+        'Accept: text/event-stream',
+      ],
+      CURLOPT_CONNECTTIMEOUT => 10,
+      CURLOPT_TIMEOUT => 150,
+      // Nothing at all for 90 s (before the first token or between two) is
+      // a dead stream, not a slow model.
+      CURLOPT_LOW_SPEED_LIMIT => 1,
+      CURLOPT_LOW_SPEED_TIME => 90,
+      CURLOPT_WRITEFUNCTION => function ($ch, string $chunk) use (&$buffer, &$plainBody, &$sawDone, $handleLine): int {
+        $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $type = (string) curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
+        if ($status !== 200 || !str_contains($type, 'event-stream')) {
+          // An error body, or a proxy that ignored stream: true.
+          $plainBody .= $chunk;
+          return strlen($plainBody) > 2_000_000 ? 0 : strlen($chunk);
         }
-      }
-      }
-    } catch (\Throwable $e) {
-      // The connection dropped mid-answer. Nothing has been shown yet (the
-      // reveal only happens once the answer is complete), so one plain
-      // request still gets the user a usable reply.
-      Log::warning('AI stream read failed; retrying without streaming: ' . $e->getMessage());
-      $content = $this->requestRaw($messages);
-      $sanitize($content, true);
-      return $content;
+        $buffer .= $chunk;
+        while (($newline = strpos($buffer, "\n")) !== false) {
+          $line = trim(substr($buffer, 0, $newline));
+          $buffer = substr($buffer, $newline + 1);
+          $handleLine($line);
+          if ($sawDone) {
+            // Complete: returning a short count makes curl stop here
+            // instead of waiting for the proxy to close the socket.
+            return 0;
+          }
+        }
+        return strlen($chunk);
+      },
+    ]);
+
+    $startedAt = microtime(true);
+    curl_exec($ch);
+    $errno = curl_errno($ch);
+    $error = curl_error($ch);
+    $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+    $type = (string) curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
+    curl_close($ch);
+
+    if ($deltaError) {
+      Log::warning('AI stream delta callback failed: ' . $deltaError->getMessage());
     }
-    unset($sawDone);
 
-    // Emit whatever the sanitizer was still holding (an incomplete marker is
-    // dropped here, never shown).
-    $sanitize('', true);
-
-    if (trim($content) === '') {
-      throw new \RuntimeException('AI API stream had no message content.');
+    if (!$sawDone && $buffer !== '') {
+      // The last line may arrive without a trailing newline.
+      $handleLine(trim($buffer));
     }
 
-    return trim($content);
+    $isSse = $status === 200 && str_contains($type, 'event-stream');
+
+    if ($status === 200 && !$isSse && $plainBody !== '') {
+      // Some proxies ignore stream: true and answer with one plain JSON body.
+      $json = json_decode($plainBody, true);
+      $text = $json['choices'][0]['message']['content'] ?? $json['choices'][0]['delta']['content'] ?? null;
+      if (is_string($text) && trim($text) !== '') {
+        $sanitize($text, true);
+        return trim($text);
+      }
+    }
+
+    // Finished cleanly: [DONE] seen (curl then reports the write abort we
+    // asked for), or the stream simply ended after sending text.
+    if ($isSse && trim($content) !== '' && ($sawDone || $errno === 0)) {
+      $sanitize('', true);
+      Log::info(sprintf('AI stream finished in %.1fs (%d chars).', microtime(true) - $startedAt, mb_strlen($content)));
+      return trim($content);
+    }
+
+    // Refused (HTTP error, rate limit), dead or cut off mid-answer: one
+    // plain request still gets the user a reply. Whatever was already shown
+    // is dropped first so the bubble does not mix two answers.
+    Log::warning(sprintf(
+      'AI stream failed (HTTP %d, curl %d %s, %d chars streamed); retrying without streaming.',
+      $status,
+      $errno,
+      $error,
+      mb_strlen($content)
+    ));
+    if ($content !== '') {
+      $onDelta('', true);
+    }
+    $content = $this->requestRaw($messages);
+    $this->makeStreamSanitizer($onDelta)($content, true);
+    return $content;
+  }
+
+  private function apiUrl(): string
+  {
+    return (string) (config('services.chat_api.url') ?: self::API_URL);
   }
 
   /**
@@ -791,7 +841,7 @@ PROMPT;
         // A marker truncated by the end of the answer is dropped too.
         $pending = preg_replace('/\[(?:SCHOOL|REACT):[^\]]*$/iu', '', $pending);
         if ($pending !== '') {
-          $onDelta($pending);
+          $onDelta($this->cleanStreamDelta($pending));
           $pending = '';
         }
         return;
@@ -812,13 +862,59 @@ PROMPT;
         }
       }
 
+      // A Gemini follow-up tag ("<Elicitation ...") cut by the chunk end.
+      $lt = strrpos($pending, '<');
+      if ($lt !== false && !str_contains(substr($pending, $lt), '>')) {
+        $head = strtolower(substr($pending, $lt + 1, 13));
+        foreach (['elicitation', '/elicitation'] as $tag) {
+          if (str_starts_with($tag, $head) || str_starts_with($head, $tag)) {
+            $hold = max($hold, strlen($pending) - $lt);
+            break;
+          }
+        }
+      }
+
+      // Markdown markers at the very end may be half of a "**" pair whose
+      // other half is in the next chunk: hold them so cleanStreamDelta()
+      // sees the pair whole instead of showing a lone "*".
+      if (preg_match('/[*_~`#]+$/', $pending, $tail)) {
+        $hold = max($hold, strlen($tail[0]));
+      }
+
       $safe = $hold > 0 ? substr($pending, 0, -$hold) : $pending;
       if ($safe === '') {
         return;
       }
       $pending = $hold > 0 ? substr($pending, -$hold) : '';
-      $onDelta($safe);
+      $onDelta($this->cleanStreamDelta($safe));
     };
+  }
+
+  /**
+   * What the live bubble shows. The persisted message goes through
+   * stripMarkdown()/stripModelIdentity() on the whole text; a delta is only
+   * part of it (a **bold** pair can be split across two chunks), so here
+   * the markers are just removed wherever they appear. Never trims: the
+   * spaces between chunks matter.
+   */
+  private function cleanStreamDelta(string $text): string
+  {
+    $text = $this->stripElicitations($text);
+    $text = preg_replace('/```[a-zA-Z0-9_+-]*\n?/', '', $text);
+    $text = str_replace(['**', '__', '~~', '`'], '', $text);
+    $text = preg_replace('/(^|\n)#{1,6}[ \t]+/', '$1', $text);
+    return $this->stripModelIdentity($text);
+  }
+
+  /**
+   * Gemini's web app appends follow-up suggestions as
+   * <ElicitationsGroup ...><Elicitation label=".."/></ElicitationsGroup>,
+   * which the proxy passes through as text. Never shown in the chat.
+   */
+  private function stripElicitations(string $text): string
+  {
+    $text = preg_replace('/<ElicitationsGroup\b[^>]*>.*?<\/ElicitationsGroup>/is', '', $text);
+    return preg_replace('/<\/?Elicitations?(?:Group)?\b[^>]*>/i', '', $text);
   }
 
   private function requestRaw(array $messages, bool $jsonResponse = false): string
@@ -843,7 +939,7 @@ PROMPT;
 
           $response = Http::withToken($apiKey)
             ->timeout(60)
-            ->post(self::API_URL, $payload);
+            ->post($this->apiUrl(), $payload);
 
           if ($response->status() === 429) {
             throw new \RuntimeException('AI API rate limited (429).');
