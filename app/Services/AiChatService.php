@@ -151,7 +151,7 @@ PROMPT;
    * @param  string|null  $followUp  Result of the lookup the first answer asked for (second pass) - see SCHOOL_LOOKUP_PROMPT.
    * @return array{content: string, reaction: ?string, school_query: ?string}
    */
-  public function askAi(array $contextMessages, string $question, ?string $conversationInfo = null, ?string $followUp = null, ?callable $onStreamChunk = null): array
+  public function askAi(array $contextMessages, string $question, ?string $conversationInfo = null, ?string $followUp = null): array
   {
     $messages = [
       ['role' => 'system', 'content' => self::SYSTEM_PROMPT],
@@ -176,7 +176,7 @@ PROMPT;
       ];
     }
 
-    $raw = $this->requestRaw($messages, false, $onStreamChunk);
+    $raw = $this->requestRaw($messages);
 
     // The marker never reaches the user; it is only acted on in the first
     // pass, so one answer costs one lookup at most.
@@ -213,7 +213,7 @@ PROMPT;
    *   its [IMAGE:..], [ORDER]..[/ORDER] and [PAY:..] markers (see SHOP_SUPPORT_PROMPT) - raw and
    *   unchecked; GenerateAiChatReply validates them against the shop's data.
    */
-  public function askShopSupport(array $contextMessages, string $question, string $shopContext, ?string $followUp = null, ?callable $onStreamChunk = null): array
+  public function askShopSupport(array $contextMessages, string $question, string $shopContext, ?string $followUp = null): array
   {
     // $followUp: the second pass of an action the model can't see the result
     // of by itself. Its first answer was only "[PLACE:..]" or "[CANCEL:..]"
@@ -240,7 +240,7 @@ PROMPT;
 
     // The markers come out of the raw reply first: the markdown pass would
     // mangle the JSON inside [ORDER] (underscores read as italics).
-    $raw = $this->requestRaw($messages, false, $onStreamChunk);
+    $raw = $this->requestRaw($messages);
     $placeQuery = null;
     if (preg_match('/\[PLACE:\s*([^\]]{3,200})\]/iu', $raw, $place)) {
       $placeQuery = $followUp === null ? trim($place[1]) : null;
@@ -343,7 +343,7 @@ PROMPT;
    * @param  string|null  $conversationInfo  Basic chat/group info (name, type, member list) - see GenerateAiChatReply::buildConversationInfo().
    * @return array{content: string, reaction: ?string}
    */
-  public function summarizeAi(array $contextMessages, ?string $customRequest = null, ?string $conversationInfo = null, ?callable $onStreamChunk = null): array
+  public function summarizeAi(array $contextMessages, ?string $customRequest = null, ?string $conversationInfo = null): array
   {
     $transcript = implode("\n", array_map(
       fn($ctx) => ($ctx['name'] ?? 'Người dùng') . ': ' . $ctx['content'],
@@ -367,7 +367,7 @@ PROMPT;
       'content' => "{$instruction}\n\n{$transcript}",
     ];
 
-    return $this->request($messages, $onStreamChunk);
+    return $this->request($messages);
   }
 
   /**
@@ -416,9 +416,9 @@ PROMPT;
   /**
    * @return array{content: string, reaction: ?string}
    */
-  private function request(array $messages, ?callable $onStreamChunk = null): array
+  private function request(array $messages): array
   {
-    [$content, $reaction] = $this->extractReaction($this->requestRaw($messages, false, $onStreamChunk));
+    [$content, $reaction] = $this->extractReaction($this->requestRaw($messages));
 
     return [
       'content' => $this->stripModelIdentity($this->stripMarkdown($content)),
@@ -655,85 +655,7 @@ PROMPT;
    * @param  bool  $jsonResponse
    * @return string
    */
-  /**
-   * Streams SSE chunks from chat-api.chuyenbienhoa.com using cURL and invokes
-   * $onStreamChunk($accumulatedText) throttled every ~150ms.
-   */
-  private function streamProxyRequest(string $apiKey, array $payload, callable $onStreamChunk): string
-  {
-    $buffer = '';
-    $content = '';
-    $lastEmitAt = 0.0;
-    $statusCode = 0;
-
-    $ch = curl_init(self::API_URL);
-    curl_setopt_array($ch, [
-      CURLOPT_POST => true,
-      CURLOPT_HTTPHEADER => [
-        'Authorization: Bearer ' . $apiKey,
-        'Content-Type: application/json',
-        'Accept: text/event-stream',
-      ],
-      CURLOPT_POSTFIELDS => json_encode($payload),
-      CURLOPT_RETURNTRANSFER => false,
-      CURLOPT_TIMEOUT => 60,
-      CURLOPT_WRITEFUNCTION => function ($ch, $data) use (&$buffer, &$content, &$lastEmitAt, $onStreamChunk) {
-        $buffer .= $data;
-        while (($pos = strpos($buffer, "\n")) !== false) {
-          $line = trim(substr($buffer, 0, $pos));
-          $buffer = substr($buffer, $pos + 1);
-
-          if (!str_starts_with($line, 'data:')) {
-            continue;
-          }
-          $jsonStr = trim(substr($line, 5));
-          if ($jsonStr === '' || $jsonStr === '[DONE]') {
-            continue;
-          }
-          $chunk = json_decode($jsonStr, true);
-          $delta = $chunk['choices'][0]['delta']['content'] ?? null;
-          if (is_string($delta) && $delta !== '') {
-            $content .= $delta;
-            $now = microtime(true);
-            if ($now - $lastEmitAt >= 0.4) {
-              $lastEmitAt = $now;
-              $cleaned = $this->stripModelIdentity($this->stripMarkdown($content));
-              if ($cleaned !== '' && !str_starts_with(ltrim($cleaned), '[SCHOOL:')) {
-                $onStreamChunk(mb_substr($cleaned, 0, 6000));
-              }
-            }
-          }
-        }
-        return strlen($data);
-      },
-    ]);
-
-    curl_exec($ch);
-    $statusCode = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    $curlErr = curl_error($ch);
-    curl_close($ch);
-
-    if ($curlErr !== '') {
-      throw new \RuntimeException('AI API stream cURL error: ' . $curlErr);
-    }
-    if ($statusCode === 429) {
-      throw new \RuntimeException('AI API rate limited (429).');
-    }
-    if ($statusCode < 200 || $statusCode >= 300) {
-      throw new \RuntimeException('AI API returned HTTP ' . $statusCode);
-    }
-
-    if (trim($content) !== '') {
-      $cleaned = $this->stripModelIdentity($this->stripMarkdown($content));
-      if ($cleaned !== '' && !str_starts_with(ltrim($cleaned), '[SCHOOL:')) {
-        $onStreamChunk($cleaned);
-      }
-    }
-
-    return $content;
-  }
-
-  private function requestRaw(array $messages, bool $jsonResponse = false, ?callable $onStreamChunk = null): string
+  private function requestRaw(array $messages, bool $jsonResponse = false): string
   {
     $apiKey = config('services.chat_api.key');
     $lastError = null;
@@ -748,18 +670,9 @@ PROMPT;
             // over creative variation, appropriate for a chat assistant
             // answering factual/contextual questions in-app.
             'temperature' => 0.2,
-            'stream' => true,
           ];
           if ($jsonResponse) {
             $payload['response_format'] = ['type' => 'json_object'];
-          }
-
-          if ($onStreamChunk !== null && !$jsonResponse) {
-            $streamedContent = $this->streamProxyRequest($apiKey, $payload, $onStreamChunk);
-            if (trim($streamedContent) !== '') {
-              return trim($streamedContent);
-            }
-            throw new \RuntimeException('AI API response had no message content.');
           }
 
           $response = Http::withToken($apiKey)
@@ -773,25 +686,7 @@ PROMPT;
             throw new \RuntimeException('AI API returned HTTP ' . $response->status() . ': ' . $response->body());
           }
 
-          $content = '';
-          foreach (preg_split('/\r\n|\r|\n/', $response->body()) as $line) {
-            $line = trim($line);
-            if (!str_starts_with($line, 'data:')) {
-              continue;
-            }
-            $data = trim(substr($line, 5));
-            if ($data === '[DONE]' || $data === '') {
-              continue;
-            }
-            $chunk = json_decode($data, true);
-            $delta = $chunk['choices'][0]['delta']['content'] ?? null;
-            if (is_string($delta)) {
-              $content .= $delta;
-            }
-          }
-          if (trim($content) === '') {
-            $content = $response->json('choices.0.message.content');
-          }
+          $content = $response->json('choices.0.message.content');
           if (!is_string($content) || trim($content) === '') {
             throw new \RuntimeException('AI API response had no message content.');
           }
