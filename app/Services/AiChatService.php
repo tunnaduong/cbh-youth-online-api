@@ -670,6 +670,7 @@ PROMPT;
             // over creative variation, appropriate for a chat assistant
             // answering factual/contextual questions in-app.
             'temperature' => 0.2,
+            'stream' => true,
           ];
           if ($jsonResponse) {
             $payload['response_format'] = ['type' => 'json_object'];
@@ -686,7 +687,25 @@ PROMPT;
             throw new \RuntimeException('AI API returned HTTP ' . $response->status() . ': ' . $response->body());
           }
 
-          $content = $response->json('choices.0.message.content');
+          $content = '';
+          foreach (preg_split('/\r\n|\r|\n/', $response->body()) as $line) {
+            $line = trim($line);
+            if (!str_starts_with($line, 'data:')) {
+              continue;
+            }
+            $data = trim(substr($line, 5));
+            if ($data === '[DONE]' || $data === '') {
+              continue;
+            }
+            $chunk = json_decode($data, true);
+            $delta = $chunk['choices'][0]['delta']['content'] ?? null;
+            if (is_string($delta)) {
+              $content .= $delta;
+            }
+          }
+          if (trim($content) === '') {
+            $content = $response->json('choices.0.message.content');
+          }
           if (!is_string($content) || trim($content) === '') {
             throw new \RuntimeException('AI API response had no message content.');
           }
