@@ -695,11 +695,11 @@ PROMPT;
           if (is_string($delta) && $delta !== '') {
             $content .= $delta;
             $now = microtime(true);
-            if ($now - $lastEmitAt >= 0.15) {
+            if ($now - $lastEmitAt >= 0.4) {
               $lastEmitAt = $now;
               $cleaned = $this->stripModelIdentity($this->stripMarkdown($content));
               if ($cleaned !== '' && !str_starts_with(ltrim($cleaned), '[SCHOOL:')) {
-                $onStreamChunk($cleaned);
+                $onStreamChunk(mb_substr($cleaned, 0, 6000));
               }
             }
           }

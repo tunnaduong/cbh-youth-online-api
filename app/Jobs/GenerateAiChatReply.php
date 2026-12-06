@@ -65,14 +65,18 @@ class GenerateAiChatReply implements ShouldQueue
 
     $streamId = (string) Str::uuid();
     $onStreamChunk = function (string $text) use ($conversation, $aiAccount, $streamId): void {
-      broadcast(new AiStreamChunk(
-        $conversation->id,
-        $aiAccount->id,
-        $aiAccount->avatarUrl(),
-        $streamId,
-        $text,
-        false
-      ));
+      try {
+        broadcast(new AiStreamChunk(
+          $conversation->id,
+          $aiAccount->id,
+          $aiAccount->avatarUrl(),
+          $streamId,
+          $text,
+          false
+        ));
+      } catch (\Throwable $e) {
+        Log::warning('AiStreamChunk broadcast failed: ' . $e->getMessage());
+      }
     };
 
     try {
@@ -112,7 +116,11 @@ class GenerateAiChatReply implements ShouldQueue
         $chatController->reactAsAi($triggerMessage, $aiAccount, $result['reaction']);
       }
     } finally {
-      broadcast(new AiStreamChunk($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), $streamId, '', true));
+      try {
+        broadcast(new AiStreamChunk($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), $streamId, '', true));
+      } catch (\Throwable $e) {
+        // ignore
+      }
       broadcast(new AiTyping($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), false));
     }
   }
