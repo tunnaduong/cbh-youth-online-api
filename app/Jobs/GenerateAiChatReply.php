@@ -2,7 +2,9 @@
 
 namespace App\Jobs;
 
+use App\Events\AiStreamChunk;
 use App\Events\AiTyping;
+use Illuminate\Support\Str;
 use App\Http\Controllers\ChatController;
 use App\Models\AuthAccount;
 use App\Models\Conversation;
@@ -61,12 +63,24 @@ class GenerateAiChatReply implements ShouldQueue
     // so a failed job never leaves a stuck indicator.
     broadcast(new AiTyping($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), true));
 
+    $streamId = (string) Str::uuid();
+    $onStreamChunk = function (string $text) use ($conversation, $aiAccount, $streamId): void {
+      broadcast(new AiStreamChunk(
+        $conversation->id,
+        $aiAccount->id,
+        $aiAccount->avatarUrl(),
+        $streamId,
+        $text,
+        false
+      ));
+    };
+
     try {
       try {
         $result = match ($this->mode) {
-          'summary' => $this->runSummary($aiChatService, $conversation, $triggerMessage),
-          'shop' => $this->runShopSupport($aiChatService, $conversation, $triggerMessage),
-          default => $this->runAsk($aiChatService, $triggerMessage),
+          'summary' => $this->runSummary($aiChatService, $conversation, $triggerMessage, $onStreamChunk),
+          'shop' => $this->runShopSupport($aiChatService, $conversation, $triggerMessage, $onStreamChunk),
+          default => $this->runAsk($aiChatService, $triggerMessage, $onStreamChunk),
         };
       } catch (\Throwable $e) {
         Log::error('GenerateAiChatReply failed: ' . $e->getMessage());
@@ -98,6 +112,7 @@ class GenerateAiChatReply implements ShouldQueue
         $chatController->reactAsAi($triggerMessage, $aiAccount, $result['reaction']);
       }
     } finally {
+      broadcast(new AiStreamChunk($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), $streamId, '', true));
       broadcast(new AiTyping($conversation->id, $aiAccount->id, $aiAccount->avatarUrl(), false));
     }
   }
@@ -108,14 +123,14 @@ class GenerateAiChatReply implements ShouldQueue
    *
    * @return array{content: string, reaction: ?string}
    */
-  private function runShopSupport(AiChatService $aiChatService, Conversation $conversation, Message $triggerMessage): array
+  private function runShopSupport(AiChatService $aiChatService, Conversation $conversation, Message $triggerMessage, ?callable $onStreamChunk = null): array
   {
     $history = $this->collectRecentHistory($conversation, $triggerMessage, 20)
       ->map(fn($m) => $this->toContext($m))
       ->all();
 
     $shopContext = $this->buildShopContext($conversation);
-    $result = $aiChatService->askShopSupport($history, (string) $triggerMessage->content, $shopContext);
+    $result = $aiChatService->askShopSupport($history, (string) $triggerMessage->content, $shopContext, null, $onStreamChunk);
 
     // The assistant asked to check a landmark the customer gave as the
     // delivery address: look it up on the map and ask once more with the
@@ -625,7 +640,7 @@ class GenerateAiChatReply implements ShouldQueue
   /**
    * @return array{content: string, reaction: ?string}
    */
-  private function runAsk(AiChatService $aiChatService, Message $triggerMessage): array
+  private function runAsk(AiChatService $aiChatService, Message $triggerMessage, ?callable $onStreamChunk = null): array
   {
     $repliedTo = $triggerMessage->replyTo;
     if ($repliedTo && $repliedTo->is_recalled) {
@@ -659,7 +674,7 @@ class GenerateAiChatReply implements ShouldQueue
     $question = $question !== '' ? $question : ($triggerMessage->content ?? '');
     $conversationInfo = $this->buildConversationInfo($conversation);
 
-    $result = $aiChatService->askAi($chain, $question, $conversationInfo);
+    $result = $aiChatService->askAi($chain, $question, $conversationInfo, null, $onStreamChunk);
 
     // The assistant asked to read what the school's account has posted: look
     // it up and ask once more with the answer. One lookup per reply.
@@ -790,7 +805,7 @@ class GenerateAiChatReply implements ShouldQueue
   /**
    * @return array{content: string, reaction: ?string}
    */
-  private function runSummary(AiChatService $aiChatService, Conversation $conversation, Message $triggerMessage): array
+  private function runSummary(AiChatService $aiChatService, Conversation $conversation, Message $triggerMessage, ?callable $onStreamChunk = null): array
   {
     // /summary as a reply (e.g. replying to a specific message and asking to
     // summarize from there) only makes sense against text - same rule as /ai.
@@ -834,7 +849,8 @@ class GenerateAiChatReply implements ShouldQueue
     return $aiChatService->summarizeAi(
       $context,
       $customRequest !== '' ? $customRequest : null,
-      $this->buildConversationInfo($conversation)
+      $this->buildConversationInfo($conversation),
+      $onStreamChunk
     );
   }
 
