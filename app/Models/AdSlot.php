@@ -6,7 +6,8 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * A direct-sold or HTML/script ad creative shown on web or mobile at a placement
- * (sidebar | post-bottom | feed-inline | instant-message | mobile-home-header | mobile-feed-inline | mobile-post-comments).
+ * (sidebar | post-bottom | feed-inline | instant-message | mobile-home-header | mobile-feed-inline | mobile-post-comments
+ * | post-sponsored (web "Nội dung được tài trợ") | related-posts-native (web "Gợi ý dành cho bạn" in related posts)).
  * Managed from web /admin/ads.
  */
 class AdSlot extends Model
@@ -21,6 +22,8 @@ class AdSlot extends Model
     'mobile-home-header',
     'mobile-feed-inline',
     'mobile-post-comments',
+    'post-sponsored',
+    'related-posts-native',
   ];
 
   protected $fillable = [
