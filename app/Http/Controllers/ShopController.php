@@ -21,8 +21,8 @@ class ShopController extends Controller
   // uses (WalletController::createDepositRequest, mobile's DepositScreen) -
   // reusing it here keeps "pay by QR" behaviorally identical to the wallet
   // top-up flow the user already knows, instead of a second QR pattern.
-  const BANK_ACCOUNT = '99421112003';
-  const BANK_NAME = 'TPBank';
+  const BANK_ACCOUNT = '29386521';
+  const BANK_NAME = 'ACB';
   const BANK_ACCOUNT_HOLDER = 'DUONG TUNG ANH';
 
   public function index(Request $request)
