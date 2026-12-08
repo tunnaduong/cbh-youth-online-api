@@ -391,7 +391,7 @@ class CallController extends Controller
     $user = Auth::user();
 
     $request->validate([
-      'type' => 'required|in:offer,answer,candidate,ringing,audio_chunk,video_state',
+      'type' => 'required|in:offer,answer,candidate,ringing,audio_chunk,video_state,call_type',
       'payload' => 'nullable',
     ]);
 
@@ -404,6 +404,10 @@ class CallController extends Controller
       && filter_var(data_get($request->input('payload'), 'enabled'), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE) === null
     ) {
       return response()->json(['message' => 'Trạng thái camera không hợp lệ.'], 422);
+    }
+    // Mid-call voice -> video upgrade. Only "video" is meaningful (a call never goes back).
+    if ($request->input('type') === 'call_type' && data_get($request->input('payload'), 'type') !== 'video') {
+      return response()->json(['message' => 'Loại cuộc gọi không hợp lệ.'], 422);
     }
 
     $call = Call::with('conversation.participants')->find($id);
@@ -425,6 +429,12 @@ class CallController extends Controller
 
     $type = $request->input('type');
     $payload = $request->input('payload');
+
+    // Record the upgrade on the call, so polls (call.type) and the call message say "video".
+    if ($type === 'call_type' && $call->type !== 'video') {
+      $call->type = 'video';
+      $call->save();
+    }
 
     $allParticipants = array_unique(array_filter(array_merge(
       $call->conversation ? $call->conversation->participants->pluck('id')->all() : [],
@@ -575,7 +585,8 @@ class CallController extends Controller
           $user->id,
           $type,
           $payload,
-          $recipientIds
+          $recipientIds,
+          $seq
         ))->toOthers();
       } catch (\Throwable $e) {
         Log::warning('Failed broadcasting CallSignaled (' . $type . '): ' . $e->getMessage());

@@ -22,8 +22,10 @@ class CallSignaled implements ShouldBroadcastNow
   public $type;
   public $payload;
   public $recipientIds;
+  /** Position in the call's signal log, so clients can drop stale state (e.g. video_state). */
+  public $seq;
 
-  public function __construct(int $conversationId, int $callId, int $senderId, string $type, $payload, array $recipientIds = [])
+  public function __construct(int $conversationId, int $callId, int $senderId, string $type, $payload, array $recipientIds = [], ?int $seq = null)
   {
     $this->conversationId = $conversationId;
     $this->callId = $callId;
@@ -31,6 +33,7 @@ class CallSignaled implements ShouldBroadcastNow
     $this->type = $type;
     $this->payload = $payload;
     $this->recipientIds = $recipientIds;
+    $this->seq = $seq;
   }
 
   public function broadcastOn()
@@ -61,6 +64,7 @@ class CallSignaled implements ShouldBroadcastNow
       'sender_id' => $this->senderId,
       'type' => $this->type,
       'payload' => $this->payload,
+      'seq' => $this->seq,
     ];
   }
 }

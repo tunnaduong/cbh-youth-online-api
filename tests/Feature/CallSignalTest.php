@@ -49,6 +49,27 @@ class CallSignalTest extends TestCase
         $this->assertNotNull(Cache::get("call_video_state:{$call->id}:{$caller->id}"));
     }
 
+    public function test_call_type_signal_upgrades_call_to_video(): void
+    {
+        [$call, $caller] = $this->makeCall('audio');
+        Sanctum::actingAs($caller);
+
+        $this->postJson($this->url($call), ['type' => 'call_type', 'payload' => ['type' => 'video']])
+            ->assertOk()
+            ->assertJsonStructure(['seq']);
+
+        $this->assertSame('video', $call->fresh()->type);
+    }
+
+    public function test_call_type_signal_rejects_other_types(): void
+    {
+        [$call, $caller] = $this->makeCall();
+        Sanctum::actingAs($caller);
+
+        $this->postJson($this->url($call), ['type' => 'call_type', 'payload' => ['type' => 'audio']])
+            ->assertStatus(422);
+    }
+
     public function test_audio_chunk_type_is_accepted(): void
     {
         [$call, $caller] = $this->makeCall('audio');
