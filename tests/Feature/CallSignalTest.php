@@ -2,7 +2,9 @@
 
 namespace Tests\Feature;
 
+use App\Events\CallSignaled;
 use App\Models\AuthAccount;
+use Illuminate\Support\Facades\Event;
 use App\Models\Call;
 use App\Models\Conversation;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -131,5 +133,34 @@ class CallSignalTest extends TestCase
 
         $this->postJson("/api/v1.0/chat/calls/{$call->id}/reject", ['reason' => 'missed'])->assertOk();
         $this->assertSame('missed', $call->fresh()->status);
+    }
+
+    public function test_large_video_offer_is_chunked_and_followed_by_sync_needed(): void
+    {
+        Event::fake([CallSignaled::class]);
+        [$call, $caller] = $this->makeCall();
+        Sanctum::actingAs($caller);
+
+        $sdp = "v=0\r\n" . str_repeat("a=candidate:1 1 udp 2122260223 192.168.1.2 54321 typ host\r\n", 150);
+        $this->postJson($this->url($call), ['type' => 'offer', 'payload' => ['type' => 'offer', 'sdp' => $sdp]])
+            ->assertOk();
+
+        $chunks = Event::dispatched(CallSignaled::class, fn ($e) => $e->type === 'sdp_chunk');
+        $this->assertGreaterThan(1, $chunks->count());
+        $joined = $chunks->map(fn ($args) => $args[0]->payload['chunk'])->implode('');
+        $this->assertSame($sdp, json_decode($joined, true)['sdp']);
+        Event::assertDispatched(CallSignaled::class, fn ($e) => $e->type === 'sync_needed');
+    }
+
+    public function test_initiate_rejects_unknown_call_type(): void
+    {
+        $caller = AuthAccount::factory()->create();
+        $receiver = AuthAccount::factory()->create();
+        $conversation = Conversation::create(['type' => 'private', 'created_by' => $caller->id]);
+        $conversation->participants()->attach([$caller->id, $receiver->id]);
+        Sanctum::actingAs($caller);
+
+        $this->postJson("/api/v1.0/chat/conversations/{$conversation->id}/call/initiate", ['type' => 'vidoe'])
+            ->assertStatus(422);
     }
 }

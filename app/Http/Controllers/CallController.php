@@ -149,7 +149,10 @@ class CallController extends Controller
       }
     }
 
-    $type = $request->input('type', 'audio') === 'video' ? 'video' : 'audio';
+    $request->validate([
+      'type' => 'sometimes|nullable|in:audio,video',
+    ]);
+    $type = $request->input('type') === 'video' ? 'video' : 'audio';
 
     $call = Call::create([
       'conversation_id' => $conversation->id,
@@ -577,6 +580,17 @@ class CallController extends Controller
           Log::warning('Failed broadcasting SDP chunk: ' . $e->getMessage());
         }
       }
+
+      try {
+        broadcast(new CallSignaled(
+          $call->conversation_id,
+          $call->id,
+          $user->id,
+          'sync_needed',
+          ['seq' => $seq],
+          $recipientIds
+        ))->toOthers();
+      } catch (\Throwable $e) {}
     } else {
       try {
         broadcast(new CallSignaled(
@@ -812,7 +826,7 @@ class CallController extends Controller
   /**
    * Returns list of configured STUN/TURN servers.
    */
-  protected function getIceServersList(): array
+  public function getIceServersList(): array
   {
     $servers = [
       ['urls' => 'stun:stun.cloudflare.com:3478'],
