@@ -69,6 +69,7 @@ class StoryController extends Controller
                     'id' => $user->id,
                     'username' => $user->username,
                     'name' => $user->profile->profile_name ?? $user->username,
+                    'avatar_url' => $user->avatarUrl(),
                     // Name style + avatar frame, drawn on the story tray and viewer
                     'profile_theme' => \App\Services\ProfileThemeService::forAuthor($user),
                     'verified' => ($user->profile->verified ?? null) == 1,

@@ -262,25 +262,22 @@ class AuthAccount extends Authenticatable implements MustVerifyEmail, \Filament\
   }
 
   /**
-   * Absolute avatar URL, versioned by the profile's updated_at so clients
-   * (mobile's expo-image especially, which caches by URL and otherwise
-   * ignores the avatar endpoint's no-cache header) get a new URL - and so
-   * bust their cache - the moment this user's avatar changes, instead of
-   * showing whoever's stale cached image indefinitely.
+   * Absolute avatar URL, versioned by its UserContent id so clients that cache
+   * by URL fetch the new avatar as soon as the profile picture changes.
    */
   public function avatarUrl(): string
   {
-    $version = $this->profile?->updated_at?->timestamp;
+    $version = $this->profile?->profile_picture ?: $this->profile?->updated_at?->format('Uu');
     $base = config('app.url') . "/v1.0/users/{$this->username}/avatar";
     return $version ? "{$base}?v={$version}" : $base;
   }
 
   /**
-   * Same versioning as avatarUrl(), for the cover photo.
+   * Versioned by the cover's UserContent id for immediate cache invalidation.
    */
   public function coverUrl(): string
   {
-    $version = $this->profile?->updated_at?->timestamp;
+    $version = $this->profile?->cover_photo ?: $this->profile?->updated_at?->format('Uu');
     $base = config('app.url') . "/v1.0/users/{$this->username}/cover";
     return $version ? "{$base}?v={$version}" : $base;
   }

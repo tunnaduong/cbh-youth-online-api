@@ -416,7 +416,7 @@ class ForumController extends Controller
             'username' => $topic->user->username,
             'profile_name' => $topic->user->profile->profile_name ?? null,
             'profile_theme' => ProfileThemeService::forAuthor($topic->user),
-            'avatar' => config('app.url') . '/v1.0/users/' . $topic->user->username . '/avatar',
+            'avatar' => $topic->user->avatarUrl(),
             'verified' => $topic->user->profile->verified == 1 ? true : false
           ],
           'latest_reply' => $topic->comments->sortByDesc('created_at')->first() ? [
@@ -926,7 +926,7 @@ class ForumController extends Controller
             'username' => $topic->user->username,
             'profile_name' => $topic->user->profile->profile_name ?? null,
             'profile_theme' => ProfileThemeService::forAuthor($topic->user),
-            'avatar' => config('app.url') . '/v1.0/users/' . $topic->user->username . '/avatar',
+            'avatar' => $topic->user->avatarUrl(),
             'verified' => $topic->user->profile->verified == 1 ? true : false
           ],
           'latest_reply' => $topic->comments->sortByDesc('created_at')->first() ? [

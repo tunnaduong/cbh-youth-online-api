@@ -575,6 +575,7 @@ class TopicsController extends Controller
         'email' => $topic->user->email,
         'profile_name' => $topic->user->profile->profile_name ?? null,
         'profile_theme' => ProfileThemeService::forAuthor($topic->user),
+        'avatar_url' => $topic->user->avatarUrl(),
         'verified' => $topic->user->profile->verified == 1 ?? false ? true : false,
         'member_tier' => $topic->user->getMemberTier(),
       ],
