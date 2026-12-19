@@ -265,7 +265,6 @@ class UserController extends Controller
         if (isset($converted)) {
           Storage::disk('public')->delete($converted['path']);
         }
-
       }
 
       // Update or create the user content record for the avatar
@@ -309,8 +308,8 @@ class UserController extends Controller
    */
   private function storeAnimatedAvatar($file)
   {
-    if ($file->getSize() > 2 * 1024 * 1024) {
-      return response()->json(['message' => 'Ảnh GIF động tối đa 2MB.'], 422);
+    if ($file->getSize() > 5 * 1024 * 1024) {
+      return response()->json(['message' => 'Ảnh GIF động tối đa 5MB.'], 422);
     }
 
     // Avatars render as circles everywhere, and without re-encoding there is
@@ -386,8 +385,8 @@ class UserController extends Controller
     $rank = $user->isStaff()
       ? null
       : AuthAccount::notStaff()
-        ->where('points', '>', $userPoints)
-        ->count() + 1;
+      ->where('points', '>', $userPoints)
+      ->count() + 1;
 
     return response()->json([
       'id' => $user->id,
@@ -454,56 +453,56 @@ class UserController extends Controller
       ->filter(fn($follower) => $follower->follower && !in_array((int) $follower->follower->id, $hiddenIds, true))
       ->values()
       ->map(function ($follower) {
-      $response = [
-        'id' => $follower->follower->id,
-        'username' => $follower->follower->username,
-        'profile_name' => $follower->follower->profile->profile_name ?? null,
-        'profile_picture' => $follower->follower->avatarUrl(),
-        'profile_theme' => ProfileThemeService::forAuthor($follower->follower),
-        'verified' => ($follower->follower->profile->verified ?? null) == 1,
-      ];
+        $response = [
+          'id' => $follower->follower->id,
+          'username' => $follower->follower->username,
+          'profile_name' => $follower->follower->profile->profile_name ?? null,
+          'profile_picture' => $follower->follower->avatarUrl(),
+          'profile_theme' => ProfileThemeService::forAuthor($follower->follower),
+          'verified' => ($follower->follower->profile->verified ?? null) == 1,
+        ];
 
-      if (auth()->check()) {
-        // Check if the authenticated user is following this follower
-        $response['isFollowed'] = Follower::where('follower_id', auth()->id())
-          ->where('followed_id', $follower->follower->id)
-          ->exists();
+        if (auth()->check()) {
+          // Check if the authenticated user is following this follower
+          $response['isFollowed'] = Follower::where('follower_id', auth()->id())
+            ->where('followed_id', $follower->follower->id)
+            ->exists();
 
-        // If the follower is the current user, then isFollowed is true
-        if ($follower->follower->id == auth()->id()) {
-          $response['isFollowed'] = true;
+          // If the follower is the current user, then isFollowed is true
+          if ($follower->follower->id == auth()->id()) {
+            $response['isFollowed'] = true;
+          }
         }
-      }
 
-      return $response;
-    });
+        return $response;
+      });
 
     // Transform following
     $following = $user->following
       ->filter(fn($followed) => $followed->followed && !in_array((int) $followed->followed->id, $hiddenIds, true))
       ->values()
       ->map(function ($followed) {
-      $response = [
-        'id' => $followed->followed->id,
-        'username' => $followed->followed->username,
-        'profile_name' => $followed->followed->profile->profile_name ?? null,
-        'profile_picture' => $followed->followed->avatarUrl(),
-        'profile_theme' => ProfileThemeService::forAuthor($followed->followed),
-        'verified' => ($followed->followed->profile->verified ?? null) == 1,
-        'isFollowed' => false,  // Default to false
-      ];
+        $response = [
+          'id' => $followed->followed->id,
+          'username' => $followed->followed->username,
+          'profile_name' => $followed->followed->profile->profile_name ?? null,
+          'profile_picture' => $followed->followed->avatarUrl(),
+          'profile_theme' => ProfileThemeService::forAuthor($followed->followed),
+          'verified' => ($followed->followed->profile->verified ?? null) == 1,
+          'isFollowed' => false,  // Default to false
+        ];
 
-      if (auth()->check()) {
-        // Check if the authenticated user is following this followed user
-        $isFollowing = Follower::where('follower_id', auth()->id())
-          ->where('followed_id', $followed->followed->id)
-          ->exists();
+        if (auth()->check()) {
+          // Check if the authenticated user is following this followed user
+          $isFollowing = Follower::where('follower_id', auth()->id())
+            ->where('followed_id', $followed->followed->id)
+            ->exists();
 
-        $response['isFollowed'] = $isFollowing;
-      }
+          $response['isFollowed'] = $isFollowing;
+        }
 
-      return $response;
-    });
+        return $response;
+      });
 
     // Transform recent posts - only show anonymous posts to the owner
     $isOwnProfile = auth()->check() && auth()->id() === $user->id;
@@ -565,7 +564,7 @@ class UserController extends Controller
         'is_ai' => (bool) $user->is_ai,
         'last_username_change' => $user->profile->last_username_change ?? null,
         'joined_at' => $user->created_at->translatedFormat('\T\h\á\n\g m Y'),
-        'theme' =>ProfileThemeService::forDisplay($user),
+        'theme' => ProfileThemeService::forDisplay($user),
         'theme_editor' => $isOwnProfile ? ProfileThemeService::editorState($user) : null,
       ],
       'stats' => [
