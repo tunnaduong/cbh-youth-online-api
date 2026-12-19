@@ -3,14 +3,16 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\Log;
 use Intervention\Image\Facades\Image;
+use Symfony\Component\Process\Process;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 
 /**
  * Serves immutable, cached WebP variants of public raster images.
- * Animated GIFs are passed through unchanged so animation is preserved.
+ * Animated GIFs are resized with ImageMagick so animation is preserved.
  */
 class ImageVariantService
 {
@@ -52,9 +54,19 @@ class ImageVariantService
       throw new NotFoundHttpException('Không tìm thấy ảnh.');
     }
 
-    // Keep animated avatars and stories animated. Intervention Image v2/GD
-    // would otherwise decode only the first frame when writing a WebP.
-    if (in_array($mime, ['image/gif', 'image/svg+xml', 'image/avif'], true)) {
+    // GD / Intervention Image v2 only processes the first GIF frame. Keep GIF
+    // output animated, and use ImageMagick for dimensioned variants.
+    if ($mime === 'image/gif') {
+      if ($width === null || $height === null) {
+        return $this->fileResponse($sourcePath, $mime, $cacheSeconds);
+      }
+
+      return $this->gifVariantResponse($path, $sourcePath, $width, $height, $cacheSeconds);
+    }
+
+    // These formats are passed through unchanged because this service does
+    // not have safe animated/vector decoders for them.
+    if (in_array($mime, ['image/svg+xml', 'image/avif'], true)) {
       return $this->fileResponse($sourcePath, $mime, $cacheSeconds);
     }
 
@@ -138,6 +150,60 @@ class ImageVariantService
     }
 
     return [$width, $height];
+  }
+
+  private function gifVariantResponse(string $path, string $sourcePath, int $width, int $height, int $cacheSeconds): BinaryFileResponse
+  {
+    $disk = Storage::disk('public');
+    $cacheKey = hash('sha256', implode('|', [
+      $path,
+      filesize($sourcePath),
+      filemtime($sourcePath),
+      $width,
+      $height,
+      'gif',
+    ]));
+    $variantPath = 'image-variants/' . $cacheKey . '.gif';
+
+    if (!$disk->exists($variantPath)) {
+      $disk->makeDirectory('image-variants');
+      $outputPath = $disk->path($variantPath);
+
+      try {
+        $process = new Process([
+          env('IMAGEMAGICK_CONVERT_BINARY', 'convert'),
+          $sourcePath,
+          '-coalesce',
+          '-resize',
+          $width . 'x' . $height . '^',
+          '-gravity',
+          'center',
+          '-extent',
+          $width . 'x' . $height,
+          '-layers',
+          'Optimize',
+          $outputPath,
+        ]);
+        $process->setTimeout(30);
+        $process->run();
+
+        if ($process->isSuccessful() && is_file($outputPath)) {
+          return $this->fileResponse($outputPath, 'image/gif', $cacheSeconds);
+        }
+
+        Log::warning('Unable to resize animated GIF; serving original', [
+          'image_path' => $path,
+          'error' => trim($process->getErrorOutput()),
+        ]);
+      } catch (\Throwable $exception) {
+        Log::warning('Error resizing animated GIF; serving original', [
+          'image_path' => $path,
+          'error' => $exception->getMessage(),
+        ]);
+      }
+    }
+
+    return $this->fileResponse($sourcePath, 'image/gif', $cacheSeconds);
   }
 
   private function fileResponse(string $filePath, string $mime, int $cacheSeconds): BinaryFileResponse

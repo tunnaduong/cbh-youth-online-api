@@ -104,7 +104,7 @@ Once the application is running, point a client (web, mobile, or gift shop) at i
 - **Admin Access:** To use the admin features, a user must have their `role` set to `admin` in the `cyo_auth_accounts` table. The admin dashboard lives in the web app at `/admin` and calls the `/v1.0/admin/*` endpoints.
 
 - **API:** The application exposes a versioned RESTful API under the `/v1.0/` prefix (for example `https://api.chuyenbienhoa.com/v1.0/login`). Refer to the `routes/api.php` file for a full list of available endpoints.
-- **Image variants:** Public image URLs can be resized on demand. Use `GET /v1.0/users/{username}/avatar?size=96x96&format=webp&v={version}` for a WebP avatar; the profile's `avatar_url` / `cover_photo_url` includes a version key so a newly uploaded photo has a fresh cache URL. Use `GET /v1.0/images/{token}?size=480x300&format=webp` for WebP post images returned by the API. Use `size=full` to keep original dimensions and `format=original` for the source format. GIF animations remain GIF.
+- **Image variants:** Public image URLs can be resized on demand. Use `GET /v1.0/users/{username}/avatar?size=96x96&format=webp&v={version}` for a WebP avatar; the profile's `avatar_url` / `cover_photo_url` includes a version key so a newly uploaded photo has a fresh cache URL. Use `GET /v1.0/images/{token}?size=480x300&format=webp` for WebP post images returned by the API. Use `size=full` to keep original dimensions and `format=original` for the source format. GIFs are resized while preserving animation and remain GIF, including when `format=webp` is requested.
 
 - **Deployment:** Production runs on an aaPanel server with nginx and PHP-FPM. See `deploy/` for the nginx upload-size and supervisor queue-worker configs.
 
