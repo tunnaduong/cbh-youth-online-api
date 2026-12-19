@@ -13,6 +13,7 @@ use App\Models\UserContent;
 use App\Models\UserHiddenTopic;
 use App\Models\UserSavedTopic;
 use App\Services\HashtagService;
+use App\Services\ImageVariantService;
 use App\Models\AuthAccount;
 use App\Services\NotificationService;
 use Illuminate\Http\Request;
@@ -550,7 +551,7 @@ class TopicsController extends Controller
       'content' => $this->resolveTopicContentHtml($topic),
       'mentions' => $this->filterMentionsByBlock($this->resolveTopicMentions($topic->description), $topic->user_id),
       'image_urls' => $topic->getImageUrls()->map(function ($content) {
-        return config('app.url') . Storage::url($content->file_path);
+        return ImageVariantService::urlForPath($content->file_path);
       })->all(),
       'cover_url' => $topic->cover_url,
       'document_urls' => $topic->getDocuments()->map(function ($content) {
@@ -1218,7 +1219,7 @@ class TopicsController extends Controller
         'updated_at' => $comment->updated_at ? $comment->updated_at->diffForHumans() : null,
         'is_edited' => $comment->is_edited,
         'image_urls' => $comment->image_urls
-          ? array_map(fn($p) => config('app.url') . Storage::url($p), $comment->image_urls)
+          ? array_map(fn($p) => ImageVariantService::urlForPath($p), $comment->image_urls)
           : [],
         'votes' => $this->votesWithoutBlockedUsers($comment->votes)->map(fn($vote) => [
           'user_id' => $vote->user_id,
@@ -1265,7 +1266,7 @@ class TopicsController extends Controller
             'updated_at' => $reply->updated_at ? $reply->updated_at->diffForHumans() : null,
             'is_edited' => $reply->is_edited,
             'image_urls' => $reply->image_urls
-              ? array_map(fn($p) => config('app.url') . Storage::url($p), $reply->image_urls)
+              ? array_map(fn($p) => ImageVariantService::urlForPath($p), $reply->image_urls)
               : [],
             'votes' => $this->votesWithoutBlockedUsers($reply->votes)->map(fn($vote) => [
               'user_id' => $vote->user_id,
@@ -1306,7 +1307,7 @@ class TopicsController extends Controller
                 'updated_at' => $subReply->updated_at ? $subReply->updated_at->diffForHumans() : null,
                 'is_edited' => $subReply->is_edited,
                 'image_urls' => $subReply->image_urls
-                  ? array_map(fn($p) => config('app.url') . Storage::url($p), $subReply->image_urls)
+                  ? array_map(fn($p) => ImageVariantService::urlForPath($p), $subReply->image_urls)
                   : [],
                 'votes' => $this->votesWithoutBlockedUsers($subReply->votes)->map(fn($vote) => [
                   'user_id' => $vote->user_id,
@@ -1323,7 +1324,7 @@ class TopicsController extends Controller
 
     // Get the first image URL for og:image
     $imageUrls = $topic->getImageUrls()->map(function ($content) {
-      return config('app.url') . Storage::url($content->file_path);
+      return ImageVariantService::urlForPath($content->file_path);
     })->all();
 
     $ogImage = !empty($imageUrls) ? $imageUrls[0] : asset('images/cyo_thumbnail.png');
@@ -1751,7 +1752,7 @@ class TopicsController extends Controller
         'content' => $topic->content_html ?: $topic->description,
         'mentions' => $this->filterMentionsByBlock($resolvedTopicMentions, $topic->user_id),
         'image_urls' => $topic->getImageUrls()->map(function ($content) {
-          return config('app.url') . Storage::url($content->file_path);
+          return ImageVariantService::urlForPath($content->file_path);
         })->all(),
         'document_urls' => $topic->getDocuments()->map(function ($content) {
           return config('app.url') . Storage::url($content->file_path);
@@ -2489,7 +2490,7 @@ class TopicsController extends Controller
       'created_at' => Carbon::parse($comment->created_at)->diffForHumans(),
       'is_edited' => false,
       'image_urls' => $comment->image_urls
-        ? array_map(fn($p) => config('app.url') . Storage::url($p), $comment->image_urls)
+        ? array_map(fn($p) => ImageVariantService::urlForPath($p), $comment->image_urls)
         : [],
       'votes' => [],
       'moderation' => [
@@ -2640,7 +2641,7 @@ class TopicsController extends Controller
           'is_edited' => $savedTopic->topic->is_edited,
           'pinned' => $savedTopic->topic->pinned,
           'image_urls' => $savedTopic->topic->getImageUrls()->map(function ($content) {
-            return config('app.url') . Storage::url($content->file_path);
+            return ImageVariantService::urlForPath($content->file_path);
           })->all(),
           'video_urls' => $savedTopic->topic->getVideos()->map(function ($content) {
             return config('app.url') . Storage::url($content->file_path);

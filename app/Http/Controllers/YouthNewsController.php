@@ -7,6 +7,7 @@ use Inertia\Inertia;
 use App\Models\Topic;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use App\Services\ImageVariantService;
 use Illuminate\Support\Facades\Auth;
 use App\Models\UserSavedTopic;
 
@@ -70,7 +71,7 @@ class YouthNewsController extends Controller
       'title' => $post->title,
       'content' => $post->content_html,
       'image_urls' => $post->getImageUrls()->map(function ($content) {
-        return config('app.url') . Storage::url($content->file_path);
+        return ImageVariantService::urlForPath($content->file_path);
       })->all(),
       'video_urls' => $post->video_urls,
       'is_muted' => $post->is_muted,

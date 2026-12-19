@@ -59,6 +59,10 @@ class FileUploadController extends Controller
       case 'jpeg':
       case 'png':
       case 'gif':
+      case 'webp':
+      case 'bmp':
+      case 'svg':
+      case 'avif':
         $folder = 'images';
         break;
 

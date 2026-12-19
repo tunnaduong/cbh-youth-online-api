@@ -12,6 +12,7 @@ use Illuminate\Http\Request;
 use App\Http\Controllers\Controller;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
+use App\Services\ImageVariantService;
 use App\Services\ProfileThemeService;
 
 /**
@@ -228,7 +229,7 @@ class SearchController extends Controller
       'title' => $post->title,
       'content_preview' => Str::limit(strip_tags($post->content), 150),
       'image_urls' => $post->getImageUrls()->map(function ($content) {
-        return config('app.url') . Storage::url($content->file_path);
+        return ImageVariantService::urlForPath($content->file_path);
       })->all(),
       'created_at' => $post->created_at->diffForHumans(),
       'is_edited' => $post->is_edited,

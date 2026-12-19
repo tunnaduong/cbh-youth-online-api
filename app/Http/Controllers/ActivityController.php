@@ -17,6 +17,7 @@ use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Storage;
+use App\Services\ImageVariantService;
 
 /**
  * Handles user activity-related actions.
@@ -108,7 +109,7 @@ class ActivityController extends Controller
               'id' => $vote->topic->id,
               'title' => $vote->topic->title,
               'image_urls' => $vote->topic->getImageUrls()->map(function ($content) {
-                return config('app.url') . Storage::url($content->file_path);
+                return ImageVariantService::urlForPath($content->file_path);
               })->all(),
               'author' => [
                 'username' => $vote->topic->user->username,
@@ -150,7 +151,7 @@ class ActivityController extends Controller
               'id' => $vote->comment->topic->id,
               'title' => $vote->comment->topic->title,
               'image_urls' => $vote->comment->topic->getImageUrls()->map(function ($content) {
-                return config('app.url') . Storage::url($content->file_path);
+                return ImageVariantService::urlForPath($content->file_path);
               })->all(),
               'author' => [
                 'username' => $vote->comment->topic->user->username,
@@ -189,7 +190,7 @@ class ActivityController extends Controller
               'id' => $comment->topic->id,
               'title' => $comment->topic->title,
               'image_urls' => $comment->topic->getImageUrls()->map(function ($content) {
-                return config('app.url') . Storage::url($content->file_path);
+                return ImageVariantService::urlForPath($content->file_path);
               })->all(),
               'author' => [
                 'username' => $comment->topic->user->username,
@@ -221,7 +222,7 @@ class ActivityController extends Controller
               'id' => $topic->id,
               'title' => $topic->title,
               'image_urls' => $topic->getImageUrls()->map(function ($content) {
-                return config('app.url') . Storage::url($content->file_path);
+                return ImageVariantService::urlForPath($content->file_path);
               })->all(),
             ]
           ];
@@ -263,7 +264,7 @@ class ActivityController extends Controller
               'id' => $topic->id,
               'title' => $topic->title,
               'image_urls' => $topic->getImageUrls()->map(function ($content) {
-                return config('app.url') . Storage::url($content->file_path);
+                return ImageVariantService::urlForPath($content->file_path);
               })->all(),
               'author' => [
                 'username' => $topic->user->username,
@@ -442,7 +443,7 @@ class ActivityController extends Controller
             'id' => $vote->topic->id,
             'title' => $vote->topic->title,
             'image_urls' => $vote->topic->getImageUrls()->map(function ($content) {
-              return config('app.url') . Storage::url($content->file_path);
+              return ImageVariantService::urlForPath($content->file_path);
             })->all(),
             'author' => [
               'username' => $vote->topic->user->username,
@@ -488,7 +489,7 @@ class ActivityController extends Controller
             'id' => $comment->topic->id,
             'title' => $comment->topic->title,
             'image_urls' => $comment->topic->getImageUrls()->map(function ($content) {
-              return config('app.url') . Storage::url($content->file_path);
+              return ImageVariantService::urlForPath($content->file_path);
             })->all(),
             'author' => [
               'username' => $comment->topic->user->username,
@@ -533,7 +534,7 @@ class ActivityController extends Controller
             'id' => $topic->id,
             'title' => $topic->title,
             'image_urls' => $topic->getImageUrls()->map(function ($content) {
-              return config('app.url') . Storage::url($content->file_path);
+              return ImageVariantService::urlForPath($content->file_path);
             })->all(),
           ]
         ];

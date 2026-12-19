@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use App\Services\ProfileThemeService;
+use App\Services\ImageVariantService;
 
 /**
  * Handles the display and interaction with the main forum, categories, subforums, and topics.
@@ -264,7 +265,7 @@ class ForumController extends Controller
       'title' => $post->title,
       'content' => $post->content_html,
       'image_urls' => $post->getImageUrls()->map(function ($content) {
-        return config('app.url') . Storage::url($content->file_path);
+        return ImageVariantService::urlForPath($content->file_path);
       })->all(),
       'document_urls' => $post->getDocuments()->map(function ($content) {
         return config('app.url') . Storage::url($content->file_path);

@@ -75,7 +75,9 @@ class StoryController extends Controller
                     'stories' => $userStories->map(function ($story) {
                         return [
                             'id' => (string) $story->id,
-                            'media_url' => $story->media_url,
+                            'media_url' => $story->media_type === 'image'
+                                ? $this->imageVariantUrl($story->media_url)
+                                : $story->media_url,
                             'video_first_frame_url' => $story->video_first_frame_url,
                             'text_content' => $story->content,
                             'type' => $story->media_type,
@@ -260,6 +262,11 @@ class StoryController extends Controller
         }
 
         if ($request->expectsJson()) {
+            $storyResponse = $story->load(['user', 'viewers', 'reactions']);
+            if ($storyResponse->media_type === 'image') {
+                $storyResponse->media_url = $this->imageVariantUrl($storyResponse->media_url);
+            }
+
             return response()->json([
                 'status' => 'success',
                 'message' => $moderation['message'],
@@ -267,7 +274,7 @@ class StoryController extends Controller
                     'status' => $moderation['action'] === 'pending' ? 'pending' : 'approved',
                     'message' => $moderation['message'],
                 ],
-                'data' => $story->load(['user', 'viewers', 'reactions']),
+                'data' => $storyResponse,
             ], 201);
         }
 
@@ -605,6 +612,15 @@ class StoryController extends Controller
         }
     }
 
+    private function imageVariantUrl(?string $url): ?string
+    {
+        if (!$url || !str_starts_with($url, '/storage/')) {
+            return $url;
+        }
+
+        return \App\Services\ImageVariantService::urlForPath(substr($url, strlen('/storage/')), 'full', 'original', false);
+    }
+
     private function isBlockedEitherWay(int $userIdA, int $userIdB): bool
     {
         return UserBlock::where(function ($q) use ($userIdA, $userIdB) {
@@ -666,6 +682,9 @@ class StoryController extends Controller
         $story->load(['user', 'viewers', 'reactions']);
 
         if ($request->expectsJson()) {
+            if ($story->media_type === 'image') {
+                $story->media_url = $this->imageVariantUrl($story->media_url);
+            }
             return response()->json([
                 'status' => 'success',
                 'data' => $story,
@@ -1146,7 +1165,9 @@ class StoryController extends Controller
             ->map(function ($story) {
                 return [
                     'id' => $story->id,
-                    'media_url' => $story->media_url,
+                    'media_url' => $story->media_type === 'image'
+                        ? $this->imageVariantUrl($story->media_url)
+                        : $story->media_url,
                     'video_first_frame_url' => $story->video_first_frame_url,
                     'text_content' => $story->content,
                     'type' => $story->media_type,

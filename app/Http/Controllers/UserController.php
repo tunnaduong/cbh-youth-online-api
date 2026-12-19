@@ -12,6 +12,7 @@ use App\Models\UserSavedTopic;
 use App\Services\MentionService;
 use App\Services\NotificationService;
 use App\Services\ProfileThemeService;
+use App\Services\ImageVariantService;
 use App\Notifications\VerifyEmail;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
@@ -33,7 +34,7 @@ class UserController extends Controller
    * @param  string  $username
    * @return \Symfony\Component\HttpFoundation\BinaryFileResponse|\Illuminate\Http\JsonResponse|\Illuminate\Http\RedirectResponse
    */
-  public function getAvatar($username)
+  public function getAvatar(Request $request, $username, ImageVariantService $images)
   {
     try {
       // Retrieve user by username
@@ -54,10 +55,7 @@ class UserController extends Controller
 
             // Check if the file exists
             if (file_exists($imagePath)) {
-              return response()->file($imagePath, [
-                'Content-Type' => $userContent->file_type,  // Dynamically set the Content-Type
-                'Cache-Control' => 'no-cache, must-revalidate', // avatar/cover URL never changes, so force revalidation instead of a stale CDN/client cache
-              ]);
+              return $images->respond($userContent->file_path, (string) $request->query('size', 'full'), 14400, (string) $request->query('format', 'original'), (string) $request->header('Accept', '*/*'));
             }
 
             return response()->json(['message' => 'Ảnh không tồn tại.'], 404);
@@ -73,9 +71,7 @@ class UserController extends Controller
       }
 
       // Return the placeholder image if no avatar is found
-      return response()->file(storage_path('app/public/avatars/placeholder-user.jpg'), [
-        'Content-Type' => 'image/jpeg',  // Dynamically set the Content-Type
-      ]);
+      return $images->respond('avatars/placeholder-user.jpg', (string) $request->query('size', 'full'), 14400, (string) $request->query('format', 'original'), (string) $request->header('Accept', '*/*'));
     } catch (ModelNotFoundException $e) {
       return response()->json(['message' => 'Không tìm thấy người dùng.'], 404);
     }
@@ -84,7 +80,7 @@ class UserController extends Controller
   /**
    * Get the cover photo for a specific user.
    */
-  public function getCoverPhoto($username)
+  public function getCoverPhoto(Request $request, $username, ImageVariantService $images)
   {
     try {
       $user = AuthAccount::where('username', $username)->firstOrFail();
@@ -97,10 +93,7 @@ class UserController extends Controller
           $imagePath = storage_path('app/public/' . $userContent->file_path);
 
           if (file_exists($imagePath)) {
-            return response()->file($imagePath, [
-              'Content-Type' => $userContent->file_type,
-              'Cache-Control' => 'no-cache, must-revalidate', // avatar/cover URL never changes, so force revalidation instead of a stale CDN/client cache
-            ]);
+            return $images->respond($userContent->file_path, (string) $request->query('size', 'full'), 14400, (string) $request->query('format', 'original'), (string) $request->header('Accept', '*/*'));
           }
 
           return response()->json(['message' => 'Ảnh không tồn tại.'], 404);
@@ -603,7 +596,7 @@ class UserController extends Controller
       'title' => $post->title,
       'content' => $post->content_html,
       'image_urls' => $post->getImageUrls()->map(function ($content) {
-        return config('app.url') . Storage::url($content->file_path);
+        return ImageVariantService::urlForPath($content->file_path);
       })->all(),
       'video_urls' => $post->getVideos()->map(function ($content) {
         return config('app.url') . Storage::url($content->file_path);
@@ -820,7 +813,7 @@ class UserController extends Controller
 
         $items[] = [
           'id' => $content->id,
-          'url' => config('app.url') . Storage::url($content->file_path),
+          'url' => ImageVariantService::urlForPath($content->file_path),
           'post_id' => $post->id,
           'post_title' => $post->title,
           'post_anonymous' => (bool) $post->anonymous,

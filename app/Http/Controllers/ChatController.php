@@ -2135,7 +2135,7 @@ TEXT;
     }
 
     $thumbnail = $topic->getImageUrls()
-      ->map(fn($content) => config('app.url') . Storage::url($content->file_path))
+      ->map(fn($content) => \App\Services\ImageVariantService::urlForPath($content->file_path))
       ->first();
 
     $metadata = [

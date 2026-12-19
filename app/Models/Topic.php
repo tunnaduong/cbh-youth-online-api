@@ -9,6 +9,7 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Support\Str;
 use App\Services\PointsService;
+use App\Services\ImageVariantService;
 
 /**
  * Represents a topic or post in the forum.
@@ -281,7 +282,7 @@ class Topic extends Model
   public function getImageUrlsAttribute()
   {
     return $this->getImageUrls()->map(function ($content) {
-      return config('app.url') . Storage::url($content->file_path);
+      return ImageVariantService::urlForPath($content->file_path);
     })->all();
   }
 
@@ -292,7 +293,7 @@ class Topic extends Model
   public function getCoverUrlAttribute(): ?string
   {
     return $this->cover_image
-      ? config('app.url') . Storage::url($this->cover_image)
+      ? ImageVariantService::urlForPath($this->cover_image)
       : null;
   }
 

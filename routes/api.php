@@ -73,6 +73,8 @@ Route::prefix('v1.0')->group(function () {
   Route::post('/upload', [FileUploadController::class, 'upload']);
   Route::get('users/{username}/avatar', [UserController::class, 'getAvatar']);
   Route::get('users/{username}/cover', [UserController::class, 'getCoverPhoto']);
+  Route::get('images/{path}', [\App\Http\Controllers\ImageVariantController::class, 'show'])
+    ->where('path', '[A-Za-z0-9_-]+');
 
   // Share cards (og:image) for the web site's posts, profiles and pages
   Route::get('og/post/{id}', [\App\Http\Controllers\OgImageController::class, 'post'])->where('id', '[0-9]+');
