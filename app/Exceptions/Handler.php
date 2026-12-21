@@ -76,14 +76,23 @@ class Handler extends ExceptionHandler
       // Check if the exception is a ModelNotFoundException (404 for missing models)
       if ($exception instanceof ModelNotFoundException) {
         return response()->json([
-          'message' => $exception->getMessage() ?: 'Resource not found.',
+          'message' => config('app.debug') && $exception->getMessage()
+            ? $exception->getMessage()
+            : 'Resource not found.',
         ], 404);
       }
 
-      // For other types of exceptions, return a generic error message
+      // For other types of exceptions, never expose internal error details outside debug mode
+      $statusCode = $this->isHttpException($exception) ? $exception->getStatusCode() : 500;
+      $message = ($this->isHttpException($exception) && $statusCode < 500 && $exception->getMessage() !== '')
+        ? $exception->getMessage()
+        : (config('app.debug') && $exception->getMessage() !== ''
+          ? $exception->getMessage()
+          : 'Internal server error.');
+
       return response()->json([
-        'message' => $exception->getMessage(),
-      ], $this->isHttpException($exception) ? $exception->getStatusCode() : 500);
+        'message' => $message,
+      ], $statusCode);
     }
 
     return parent::render($request, $exception);

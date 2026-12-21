@@ -14,7 +14,7 @@ class ShopOrder extends Model
   protected $fillable = [
     'user_id', 'total_amount', 'discount_percent', 'status',
     'shipping_address', 'shipping_lat', 'shipping_lng', 'phone', 'note',
-    'payment_method', 'payment_status', 'payment_code', 'paid_at',
+    'payment_method', 'payment_status', 'payment_code', 'sepay_transaction_id', 'paid_at',
   ];
 
   protected $casts = [

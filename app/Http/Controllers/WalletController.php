@@ -112,7 +112,8 @@ class WalletController extends Controller
           $request->amount,
           'withdrawal',
           "Tạm giữ điểm cho yêu cầu rút tiền #MW{$user->id}",
-          null
+          null,
+          true
         );
 
         if (!$deducted) {
@@ -189,37 +190,49 @@ class WalletController extends Controller
   public function cancelWithdrawalRequest($id)
   {
     $user = Auth::user();
-    $withdrawalRequest = WithdrawalRequest::findOrFail($id);
-
-    if ($withdrawalRequest->user_id !== $user->id) {
-      return response()->json(['message' => 'Unauthorized'], 403);
-    }
-
-    if ($withdrawalRequest->status !== 'pending') {
-      return response()->json(['message' => 'Chỉ có thể hủy yêu cầu đang chờ duyệt'], 400);
-    }
 
     try {
-      DB::transaction(function () use ($withdrawalRequest, $user) {
+      $outcome = DB::transaction(function () use ($id, $user) {
+        $withdrawalRequest = WithdrawalRequest::where('id', $id)->lockForUpdate()->firstOrFail();
+
+        if ($withdrawalRequest->user_id !== $user->id) {
+          return 'forbidden';
+        }
+
+        if ($withdrawalRequest->status !== 'pending') {
+          return 'invalid_status';
+        }
+
         $withdrawalRequest->status = 'cancelled';
         $withdrawalRequest->save();
 
-        // Refund points
+        // Refund points inside the same locked transaction
         $refunded = PointsService::addPoints(
           $user->id,
           $withdrawalRequest->amount,
           'withdrawal',
           "Hoàn điểm hủy yêu cầu rút tiền #MW{$user->id}",
-          null
+          $withdrawalRequest->id
         );
 
         if (!$refunded) {
           throw new \Exception('Failed to refund points');
         }
+
+        return 'ok';
       });
+    } catch (\Illuminate\Database\Eloquent\ModelNotFoundException $e) {
+      return response()->json(['message' => 'Không tìm thấy yêu cầu rút tiền'], 404);
     } catch (\Exception $e) {
       \Illuminate\Support\Facades\Log::error('Cancel withdrawal failed: ' . $e->getMessage());
       return response()->json(['message' => 'Lỗi hệ thống khi hủy yêu cầu'], 500);
+    }
+
+    if ($outcome === 'forbidden') {
+      return response()->json(['message' => 'Unauthorized'], 403);
+    }
+    if ($outcome === 'invalid_status') {
+      return response()->json(['message' => 'Chỉ có thể hủy yêu cầu đang chờ duyệt'], 400);
     }
 
     return response()->json(['message' => 'Đã hủy yêu cầu rút tiền']);

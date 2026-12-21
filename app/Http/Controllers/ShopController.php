@@ -164,17 +164,19 @@ class ShopController extends Controller
       }
 
       if ($data['payment_method'] === 'points') {
+        $lockedUser = \App\Models\AuthAccount::where('id', $user->id)->lockForUpdate()->firstOrFail();
         $pointsNeeded = PointsService::convertVNDToPoints($totalAmount);
-        if (($user->points ?? 0) < $pointsNeeded) {
+        if (($lockedUser->points ?? 0) < $pointsNeeded) {
           throw new \Exception('Số dư điểm không đủ để thanh toán đơn hàng này.');
         }
 
         $deducted = PointsService::deductPoints(
-          $user->id,
+          $lockedUser->id,
           $pointsNeeded,
           'purchase',
           "Thanh toán đơn hàng Giftshop #{$order->id}",
           $order->id,
+          true
         );
         if (!$deducted) {
           throw new \Exception('Không thể trừ điểm. Vui lòng thử lại.');

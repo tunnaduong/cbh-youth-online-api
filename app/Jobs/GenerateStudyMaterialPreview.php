@@ -35,7 +35,9 @@ class GenerateStudyMaterialPreview implements ShouldQueue
             return;
         }
 
-        $filePath = storage_path('app/public/' . $material->file->file_path);
+        $filePath = Storage::disk('local')->exists($material->file->file_path)
+            ? Storage::disk('local')->path($material->file->file_path)
+            : storage_path('app/public/' . $material->file->file_path);
 
         if (!file_exists($filePath)) {
             Log::error('GenerateStudyMaterialPreview: file not found on disk', [

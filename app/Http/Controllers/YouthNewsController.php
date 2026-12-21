@@ -78,7 +78,6 @@ class YouthNewsController extends Controller
       'author' => [
         'id' => $post->user->id,
         'username' => $post->user->username,
-        'email' => $post->user->email,
         'profile_name' => $post->user->profile->profile_name ?? null,
         'verified' => $post->user->profile->verified == 1 ?? false ? true : false,
       ],

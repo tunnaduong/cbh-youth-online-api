@@ -180,22 +180,10 @@ class AuthController extends Controller
       ->orWhere('email', $request->username)
       ->first();
 
-    // Return structured errors for invalid credentials
-    if (!$user) {
+    // Return identical generic credentials errors regardless of whether user exists or password failed
+    if (!$user || !Hash::check($request->password, $user->password)) {
       return response()->json([
         'message' => 'Tên tài khoản hoặc mật khẩu sai!',
-        'errors' => [
-          'username' => 'Tên đăng nhập không chính xác.',
-        ],
-      ], 401);
-    }
-
-    if (!Hash::check($request->password, $user->password)) {
-      return response()->json([
-        'message' => 'Tên tài khoản hoặc mật khẩu sai!',
-        'errors' => [
-          'password' => 'Mật khẩu sai.',
-        ],
       ], 401);
     }
 
@@ -964,7 +952,7 @@ class AuthController extends Controller
       $verified = null;
 
       if ($provider === 'facebook') {
-        $fbRes = Http::withoutVerifying()->get('https://graph.facebook.com/me', [
+        $fbRes = Http::timeout(10)->get('https://graph.facebook.com/me', [
           'fields' => 'id,name,email,picture.type(large)',
           'access_token' => $accessToken,
         ]);
@@ -973,16 +961,28 @@ class AuthController extends Controller
         }
         $verified = $fbRes->json();
       } elseif ($provider === 'google') {
+        $allowedAudiences = array_values(array_filter(array_map('trim', explode(',', (string) (
+          env('GOOGLE_ALLOWED_CLIENT_IDS') ?: config('services.google.client_id', '')
+        )))));
+
         if ($idToken) {
-          $verifyRes = Http::withoutVerifying()->get('https://oauth2.googleapis.com/tokeninfo', [
+          $verifyRes = Http::timeout(10)->get('https://oauth2.googleapis.com/tokeninfo', [
             'id_token' => $idToken,
           ]);
-          if ($verifyRes->ok()) {
-            $verified = $verifyRes->json();
+          if (!$verifyRes->ok()) {
+            return response()->json(['message' => 'Xác minh Google idToken thất bại'], 401);
           }
+          $tokenInfo = $verifyRes->json();
+          if (!empty($allowedAudiences) && !in_array((string) ($tokenInfo['aud'] ?? ''), $allowedAudiences, true)) {
+            return response()->json(['message' => 'Google token không hợp lệ cho ứng dụng này'], 401);
+          }
+          $verified = $tokenInfo;
         }
         if (!$verified) {
-          $userinfoRes = Http::withoutVerifying()
+          if (!$accessToken) {
+            return response()->json(['message' => 'Xác minh Google token thất bại'], 401);
+          }
+          $userinfoRes = Http::timeout(10)
             ->withToken($accessToken)
             ->get('https://openidconnect.googleapis.com/v1/userinfo');
           if (!$userinfoRes->ok()) {
@@ -1036,7 +1036,9 @@ class AuthController extends Controller
       // an email may be used to find an existing account: an email the
       // client merely typed into the request proves nothing, and matching on
       // it let anyone log in as the owner of any address.
-      $emailTrusted = $email !== '' && empty($verified['email_from_client']);
+      $emailVerifiedByProvider = !array_key_exists('email_verified', $verified ?? [])
+        || filter_var($verified['email_verified'], FILTER_VALIDATE_BOOLEAN);
+      $emailTrusted = $email !== '' && empty($verified['email_from_client']) && $emailVerifiedByProvider;
 
       // Fallback to profile data from client if API doesn't return email
       // (Facebook/Google API sometimes doesn't return email even if user has email)
@@ -1114,9 +1116,6 @@ class AuthController extends Controller
         // Check if email exists and is not empty
         // Email is already trimmed above, so just check if it's not empty
         $hasEmail = !empty($email);
-
-        \Log::info('OAuth verified data', $verified);
-        \Log::info('Parsed email', ['email' => $email]);
 
         $user = AuthAccount::create([
           'username' => $username,
@@ -1432,8 +1431,8 @@ class AuthController extends Controller
     <script>
         // Fallback: try other schemes if primary fails
         var schemes = ' . json_encode($schemes) . ';
-        var queryString = "' . $queryString . '";
-        var primaryScheme = "' . $scheme . '";
+        var queryString = ' . json_encode($queryString) . ';
+        var primaryScheme = ' . json_encode($scheme) . ';
 
         document.getElementById("redirectButton").addEventListener("click", function(e) {
             // Try primary scheme first

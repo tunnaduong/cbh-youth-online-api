@@ -128,19 +128,45 @@ class ProfileController extends Controller
           'points' => $user->points() ?? 0,
         ],
         'followers' => $user->followers()->with('follower.profile')->get()->map(function ($follower) {
-          $follower->follower->isFollowing = auth()->check() ?
-            \App\Models\Follower::where('follower_id', auth()->id())
-              ->where('followed_id', $follower->follower->id)
-              ->exists() : false;
-          return $follower;
-        }),
+          $account = $follower->follower;
+          if (!$account) {
+            return null;
+          }
+          return [
+            'id' => $follower->id,
+            'follower' => [
+              'id' => $account->id,
+              'username' => $account->username,
+              'profile_name' => $account->profile->profile_name ?? null,
+              'verified' => (bool) ($account->profile->verified ?? false),
+              'isFollowing' => auth()->check()
+                ? \App\Models\Follower::where('follower_id', auth()->id())
+                  ->where('followed_id', $account->id)
+                  ->exists()
+                : false,
+            ],
+          ];
+        })->filter()->values(),
         'following' => $user->following()->with('followed.profile')->get()->map(function ($following) {
-          $following->followed->isFollowing = auth()->check() ?
-            \App\Models\Follower::where('follower_id', auth()->id())
-              ->where('followed_id', $following->followed->id)
-              ->exists() : false;
-          return $following;
-        }),
+          $account = $following->followed;
+          if (!$account) {
+            return null;
+          }
+          return [
+            'id' => $following->id,
+            'followed' => [
+              'id' => $account->id,
+              'username' => $account->username,
+              'profile_name' => $account->profile->profile_name ?? null,
+              'verified' => (bool) ($account->profile->verified ?? false),
+              'isFollowing' => auth()->check()
+                ? \App\Models\Follower::where('follower_id', auth()->id())
+                  ->where('followed_id', $account->id)
+                  ->exists()
+                : false,
+            ],
+          ];
+        })->filter()->values(),
         'isFollowing' => $isFollowing,
       ],
       'activeTab' => $tab,

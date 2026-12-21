@@ -118,7 +118,7 @@ class UserController extends Controller
     }
 
     $request->validate([
-      'cover_photo' => 'required|mimes:jpg,jpeg,png,bmp,gif,svg,webp,heic,heif|max:10240',
+      'cover_photo' => 'required|mimes:jpg,jpeg,png,bmp,gif,webp,heic,heif|max:10240',
     ]);
 
     $user = AuthAccount::where('username', $username)->firstOrFail();
@@ -517,9 +517,11 @@ class UserController extends Controller
     // Check if the user is online
     $isOnline = $user->last_activity > now()->subMinutes(5);
 
-    // Respect the profile owner's own "hide email" choice for anyone else
-    // viewing it - the owner always sees their own real email regardless.
-    $visibleEmail = ($isOwnProfile || !($user->profile->hide_email ?? false))
+    // Respect the profile owner's own "hide email" choice AND require
+    // authentication before returning email/birthday/gender PII so
+    // unauthenticated scraping cannot harvest personal fields.
+    $isAuthenticatedViewer = auth()->check();
+    $visibleEmail = ($isOwnProfile || ($isAuthenticatedViewer && !($user->profile->hide_email ?? false)))
       ? $user->email
       : null;
 
@@ -544,9 +546,9 @@ class UserController extends Controller
         'profile_picture' => $user->avatarUrl(),
         'cover_photo_url' => $user->profile->cover_photo ? $user->coverUrl() : null,
         'bio' => $user->profile->bio ?? null,
-        'birthday' => $user->profile->birthday ? Carbon::parse($user->profile->birthday)->locale('vi')->format('d \T\h\á\n\g m Y') : null,
-        'birthday_raw' => $user->profile->birthday ?? null,
-        'gender' => $user->profile->gender ?? null,
+        'birthday' => $isAuthenticatedViewer && $user->profile->birthday ? Carbon::parse($user->profile->birthday)->locale('vi')->format('d \T\h\á\n\g m Y') : null,
+        'birthday_raw' => $isAuthenticatedViewer ? ($user->profile->birthday ?? null) : null,
+        'gender' => $isAuthenticatedViewer ? ($user->profile->gender ?? null) : null,
         'location' => $user->profile->location ?? null,
         'class_name' => $user->profile->class_name ?? null,
         'email' => $visibleEmail,
@@ -617,13 +619,11 @@ class UserController extends Controller
       'author' => $post->anonymous ? [
         'id' => null,
         'username' => 'Ẩn danh',
-        'email' => null,
         'profile_name' => 'Người dùng ẩn danh',
         'verified' => false,
       ] : [
         'id' => $post->author->id,
         'username' => $post->author->username,
-        'email' => $post->author->email,
         'profile_name' => $post->author->profile->profile_name ?? null,
         'profile_theme' => ProfileThemeService::forAuthor($post->author),
         'verified' => $post->author->profile->verified == 1 ? true : false,
@@ -927,7 +927,11 @@ class UserController extends Controller
       'email' => 'nullable|email|max:255|unique:cyo_auth_accounts,email,' . $user->id . ',id',
       // Profile fields
       'profile_name' => 'nullable|string|max:255',
-      'profile_picture' => 'nullable|integer',  // Optional, if updating avatar via URL
+      'profile_picture' => [
+        'nullable',
+        'integer',
+        \Illuminate\Validation\Rule::exists('cyo_cdn_user_content', 'id')->where('user_id', $user->id),
+      ],
       'bio' => 'nullable|string',
       'birthday' => 'nullable|date|after:1899-12-31|before:today',
       'gender' => 'nullable|string|in:Male,Female',

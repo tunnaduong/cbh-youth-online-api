@@ -145,7 +145,7 @@ class StudyMaterialController extends Controller
       ]);
       return response()->json([
         'error' => 'Failed to load materials',
-        'message' => $e->getMessage()
+        'message' => config('app.debug') ? $e->getMessage() : 'Không thể tải danh sách tài liệu.',
       ], 500);
     }
   }
@@ -171,7 +171,10 @@ class StudyMaterialController extends Controller
     }
 
     $user = $request->user();
-    $isPurchased = $user ? ($material->isPurchasedBy($user->id) || $user->id === $material->user_id) : false;
+    $isOwner = $user && (int) $user->id === (int) $material->user_id;
+    $isAdmin = $user && $user->hasRole('admin');
+    $isPurchased = $user ? ($material->isPurchasedBy($user->id) || $isOwner) : false;
+    $hasAccess = (bool) ($material->is_free || $isPurchased || $isAdmin);
     $userRating = $user ? $material->ratings()->where('user_id', $user->id)->first() : null;
 
     // Calculate average rating safely
@@ -180,9 +183,15 @@ class StudyMaterialController extends Controller
       ? round($material->ratings()->avg('rating'), 1)
       : 0;
 
-    // Generate preview key with longer TTL (10 minutes) to allow viewers to fetch
-    $previewKey = Str::random(40);
-    Cache::put('doc_preview_' . $previewKey, $material->id, now()->addMinutes(10));
+    // Only issue a short-lived document view key to viewers entitled to the full file.
+    $previewKey = null;
+    if ($hasAccess) {
+      $previewKey = Str::random(40);
+      Cache::put('doc_preview_' . $previewKey, [
+        'material_id' => $material->id,
+        'authorized' => true,
+      ], now()->addMinutes(10));
+    }
 
     return response()->json([
       'id' => $material->id,
@@ -195,6 +204,9 @@ class StudyMaterialController extends Controller
       'price' => $material->price,
       'is_free' => $material->is_free,
       'preview_key' => $previewKey,
+      'file_url' => ($hasAccess && $previewKey && $material->file)
+        ? url('/v1.0/study-materials/documents/view?id=' . $material->id . '&key=' . $previewKey)
+        : null,
       'preview_content' => $material->preview_content,
       'preview_path' => $material->preview_path ? url('storage/' . $material->preview_path) : null,
       'download_count' => $material->download_count ?? 0,
@@ -209,7 +221,9 @@ class StudyMaterialController extends Controller
       'file' => $material->file ? [
         'id' => $material->file->id,
         'file_name' => $material->file->file_name,
-        'file_path' => $material->file->file_path,
+        'file_path' => ($hasAccess && !$this->isPrivateMaterialPath($material->file->file_path))
+          ? $material->file->file_path
+          : null,
         'file_type' => $material->file->file_type,
         'file_size' => $material->file->file_size,
       ] : null,
@@ -255,21 +269,31 @@ class StudyMaterialController extends Controller
       ->where('user_id', $user->id)
       ->firstOrFail();
 
+    $isFree = (bool) ($request->is_free ?? ($request->price == 0));
+    if (!$isFree) {
+      $this->moveFileToPrivateStorage($file);
+    }
+
     $material = StudyMaterial::create([
       'user_id' => $user->id,
       'title' => $request->title,
       'description' => $request->description,
       'category_id' => $request->category_id,
       'file_path' => $request->file_id,
-      'price' => $request->is_free ? 0 : ($request->price ?? 0),
-      'is_free' => $request->is_free ?? ($request->price == 0),
+      'price' => $isFree ? 0 : ($request->price ?? 0),
+      'is_free' => $isFree,
       'preview_content' => $request->preview_content,
       'status' => $request->status ?? 'published',
     ]);
 
     \App\Jobs\GenerateStudyMaterialPreview::dispatch($material->id);
 
-    return response()->json($material->load(['user.profile', 'category', 'file']), 201);
+    $loaded = $material->load(['user.profile', 'category', 'file']);
+    if ($loaded->file && !$loaded->is_free) {
+      $loaded->file->makeHidden('file_path');
+    }
+
+    return response()->json($loaded, 201);
   }
 
   /**
@@ -308,7 +332,16 @@ class StudyMaterialController extends Controller
       'status',
     ]));
 
-    return response()->json($material->load(['user.profile', 'category', 'file']));
+    if (!$material->is_free && $material->file) {
+      $this->moveFileToPrivateStorage($material->file);
+    }
+
+    $loaded = $material->load(['user.profile', 'category', 'file']);
+    if ($loaded->file && !$loaded->is_free) {
+      $loaded->file->makeHidden('file_path');
+    }
+
+    return response()->json($loaded);
   }
 
   /**
@@ -348,45 +381,70 @@ class StudyMaterialController extends Controller
       return response()->json(['message' => 'Tài liệu này miễn phí'], 400);
     }
 
-    if ($material->isPurchasedBy($user->id)) {
+    try {
+      $status = DB::transaction(function () use ($material, $user) {
+        $lockedBuyer = \App\Models\AuthAccount::where('id', $user->id)->lockForUpdate()->firstOrFail();
+
+        $alreadyPurchased = StudyMaterialPurchase::where('user_id', $user->id)
+          ->where('study_material_id', $material->id)
+          ->lockForUpdate()
+          ->exists();
+        if ($alreadyPurchased) {
+          return 'already_purchased';
+        }
+
+        if (($lockedBuyer->points ?? 0) < $material->price) {
+          return 'insufficient_points:' . ($lockedBuyer->points ?? 0);
+        }
+
+        $deducted = PointsService::deductPoints(
+          $lockedBuyer->id,
+          $material->price,
+          'purchase',
+          "Mua tài liệu: {$material->title}",
+          $material->id,
+          true
+        );
+        if (!$deducted) {
+          throw new \Exception('Failed to deduct points');
+        }
+
+        $added = PointsService::addPoints(
+          $material->user_id,
+          $material->price,
+          'earning',
+          "Người dùng {$user->username} mua tài liệu: {$material->title}",
+          $material->id
+        );
+        if (!$added) {
+          throw new \Exception('Failed to credit author');
+        }
+
+        StudyMaterialPurchase::create([
+          'user_id' => $user->id,
+          'study_material_id' => $material->id,
+          'price_paid' => $material->price,
+        ]);
+
+        return 'ok';
+      });
+    } catch (\Exception $e) {
+      Log::error('StudyMaterial purchase failed: ' . $e->getMessage());
+      return response()->json(['message' => 'Không thể hoàn tất giao dịch mua tài liệu.'], 500);
+    }
+
+    if ($status === 'already_purchased') {
       return response()->json(['message' => 'Bạn đã mua tài liệu này rồi'], 400);
     }
 
-    $userPoints = $user->points ?? 0;
-    if ($userPoints < $material->price) {
+    if (str_starts_with($status, 'insufficient_points:')) {
+      $current = (int) substr($status, strlen('insufficient_points:'));
       return response()->json([
         'message' => 'Số điểm không đủ',
         'required' => $material->price,
-        'current' => $userPoints,
+        'current' => $current,
       ], 400);
     }
-
-    DB::transaction(function () use ($material, $user) {
-      // Deduct points from buyer
-      PointsService::deductPoints(
-        $user->id,
-        $material->price,
-        'purchase',
-        "Mua tài liệu: {$material->title}",
-        $material->id
-      );
-
-      // Add points to author
-      PointsService::addPoints(
-        $material->user_id,
-        $material->price,
-        'earning',
-        "Người dùng {$user->username} mua tài liệu: {$material->title}",
-        $material->id
-      );
-
-      // Create purchase record
-      StudyMaterialPurchase::create([
-        'user_id' => $user->id,
-        'study_material_id' => $material->id,
-        'price_paid' => $material->price,
-      ]);
-    });
 
     // Notify author
     \App\Services\NotificationService::createStudyMaterialPurchasedNotification($material, $user);
@@ -417,13 +475,13 @@ class StudyMaterialController extends Controller
       return response()->json(['message' => 'File không tồn tại'], 404);
     }
 
-    // Increment download count
-    $material->increment('download_count');
-
-    $filePath = storage_path('app/public/' . $material->file->file_path);
-    if (!file_exists($filePath)) {
+    $filePath = $this->resolveMaterialFilePath($material->file->file_path);
+    if (!$filePath) {
       return response()->json(['message' => 'File không tìm thấy'], 404);
     }
+
+    // Increment download count
+    $material->increment('download_count');
 
     return response()->download($filePath, $material->file->file_name);
   }
@@ -484,6 +542,17 @@ class StudyMaterialController extends Controller
 
     $materials = $query->orderBy('created_at', 'desc')->paginate(20);
 
+    $materials->getCollection()->transform(function ($material) use ($currentUser) {
+      if ($material->file) {
+        $canViewPath = $material->is_free
+          || ($currentUser && ($currentUser->id === $material->user_id || $currentUser->hasRole('admin') || $material->isPurchasedBy($currentUser->id)));
+        if (!$canViewPath || $this->isPrivateMaterialPath($material->file->file_path)) {
+          $material->file->makeHidden('file_path');
+        }
+      }
+      return $material;
+    });
+
     return response()->json($materials);
   }
 
@@ -502,9 +571,11 @@ class StudyMaterialController extends Controller
       return response()->json(['message' => 'Missing parameters'], 400);
     }
 
-    $cachedId = Cache::get('doc_preview_' . $key);
+    $cached = Cache::get('doc_preview_' . $key);
+    $cachedId = is_array($cached) ? ($cached['material_id'] ?? null) : $cached;
+    $isAuthorizedToken = is_array($cached) ? (bool) ($cached['authorized'] ?? false) : false;
 
-    if (!$cachedId || $cachedId != $id) {
+    if (!$cachedId || (string) $cachedId !== (string) $id) {
       return response()->json(['message' => 'Liên kết đã hết hạn hoặc không hợp lệ'], 403);
     }
 
@@ -514,10 +585,13 @@ class StudyMaterialController extends Controller
       return response()->json(['message' => 'File not found'], 404);
     }
 
-    $filePath = $material->file->file_path;
-    $localPath = storage_path('app/public/' . $filePath);
+    if (!$isAuthorizedToken && !$material->is_free) {
+      return response()->json(['message' => 'Bạn cần mua tài liệu này trước'], 403);
+    }
 
-    if (!file_exists($localPath)) {
+    $localPath = $this->resolveMaterialFilePath($material->file->file_path);
+
+    if (!$localPath) {
       return response()->json(['message' => 'File missing on server'], 404);
     }
 
@@ -527,7 +601,39 @@ class StudyMaterialController extends Controller
     return response()->file($localPath, [
       'Content-Type' => $material->file->file_type,
       'Content-Disposition' => 'inline; filename="' . $safeFilename . '"',
-      'Cache-Control' => 'public, max-age=600',
+      'Cache-Control' => 'private, no-store',
     ]);
+  }
+
+  private function isPrivateMaterialPath(?string $path): bool
+  {
+    return $path !== null && str_starts_with($path, 'protected_materials/');
+  }
+
+  private function moveFileToPrivateStorage(UserContent $file): void
+  {
+    if ($this->isPrivateMaterialPath($file->file_path)) {
+      return;
+    }
+
+    if (Storage::disk('public')->exists($file->file_path)) {
+      $targetPath = 'protected_materials/' . basename($file->file_path);
+      Storage::disk('local')->put($targetPath, Storage::disk('public')->get($file->file_path));
+      Storage::disk('public')->delete($file->file_path);
+      $file->update(['file_path' => $targetPath]);
+    }
+  }
+
+  private function resolveMaterialFilePath(string $storedPath): ?string
+  {
+    if ($this->isPrivateMaterialPath($storedPath) || Storage::disk('local')->exists($storedPath)) {
+      $path = Storage::disk('local')->path($storedPath);
+      if (file_exists($path)) {
+        return $path;
+      }
+    }
+
+    $publicPath = storage_path('app/public/' . $storedPath);
+    return file_exists($publicPath) ? $publicPath : null;
   }
 }

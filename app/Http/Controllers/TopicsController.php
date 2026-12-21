@@ -46,51 +46,7 @@ class TopicsController extends Controller
    */
   private function convertMarkdownToHtml(string $markdown): string
   {
-    // 1. Chặn toàn bộ HTML thô
-    $config = [
-      'html_input' => 'strip',  // loại bỏ tất cả HTML trong Markdown
-      'allow_unsafe_links' => false,  // chặn javascript: links
-      'renderer' => [
-        'soft_break' => "<br>\n",
-      ],
-    ];
-
-    $converter = new CommonMarkConverter($config);
-    $converter->getEnvironment()->addExtension(new AutolinkExtension());
-    // ~~gạch ngang~~ - nút Strikethrough của trình soạn thảo trên app dùng cú pháp này
-    $converter->getEnvironment()->addExtension(new StrikethroughExtension());
-    // | a | b | tables -> <table>; the clients draw the grid (mobile: MarkdownTable)
-    $converter->getEnvironment()->addExtension(new TableExtension());
-
-    // 2. Chuyển Markdown → HTML
-    $html = $converter->convert($markdown)->getContent();
-
-    // 2b. Spoiler syntax: ||hidden text|| → <span class="spoiler">...</span>
-    // Applied after CommonMark (which already strips raw HTML) while skipping
-    // <code>/<pre> blocks so code snippets containing `||` stay untouched.
-    $html = preg_replace_callback(
-      '/(<(?:pre|code)\b[^>]*>.*?<\/(?:pre|code)>)|\|\|([^|\n]+?)\|\|/is',
-      function ($m) {
-        if (!empty($m[1])) {
-          return $m[1];
-        }
-        return '<span class="spoiler">' . $m[2] . '</span>';
-      },
-      $html
-    ) ?? $html;
-
-    // 3. Thêm iframe theo whitelist
-    // ví dụ chỉ cho phép YouTube/Vimeo
-    preg_match_all('#<iframe[^>]+src="([^"]+)"[^>]*>.*?</iframe>#is', $markdown, $matches, PREG_SET_ORDER);
-    foreach ($matches as $m) {
-      $src = $m[1];
-      if (preg_match('#^(https?:)?//((www\.)?(youtube\.com|youtube-nocookie\.com|player\.vimeo\.com)|w\.soundcloud\.com)/#', $src)) {
-        // giữ iframe, append vào cuối HTML
-        $html .= "\n" . $m[0];
-      }
-    }
-
-    return $html;
+    return \App\Support\MarkdownHelper::toSafeHtml($markdown, true);
   }
 
   /**
@@ -432,7 +388,9 @@ class TopicsController extends Controller
       Log::error("Failed to translate topic {$topic->id} with Yoyo AI: " . $e->getMessage());
       return response()->json([
         'success' => false,
-        'message' => 'Không thể dịch bài viết bằng Yoyo AI: ' . $e->getMessage(),
+        'message' => config('app.debug')
+          ? 'Không thể dịch bài viết bằng Yoyo AI: ' . $e->getMessage()
+          : 'Không thể dịch bài viết lúc này. Vui lòng thử lại sau.',
       ], 500);
     }
   }
@@ -566,13 +524,11 @@ class TopicsController extends Controller
       'author' => $topic->anonymous && !$isModerator ? [
         'id' => null,
         'username' => 'Ẩn danh',
-        'email' => null,
         'profile_name' => 'Người dùng ẩn danh',
         'verified' => false,
       ] : [
         'id' => $topic->user->id,
         'username' => $topic->user->username,
-        'email' => $topic->user->email,
         'profile_name' => $topic->user->profile->profile_name ?? null,
         'profile_theme' => ProfileThemeService::forAuthor($topic->user),
         'avatar_url' => $topic->user->avatarUrl(),
@@ -1200,22 +1156,36 @@ class TopicsController extends Controller
       return $result;
     };
 
-    $formattedComments = $comments->map(function ($comment) use ($resolveMentionsFromText) {
+    $isStaffViewer = auth()->check() && auth()->user()->isStaff();
+    $formatCommentAuthor = function ($commentModel) use ($isStaffViewer) {
+      if ($commentModel->is_anonymous && !$isStaffViewer) {
+        return [
+          'id' => null,
+          'username' => 'Ẩn danh',
+          'profile_name' => 'Người dùng ẩn danh',
+          'profile_theme' => null,
+          'verified' => false,
+          'member_tier' => null,
+        ];
+      }
+      return [
+        'id' => $commentModel->user->id,
+        'username' => $commentModel->user->username,
+        'profile_name' => $commentModel->user->profile->profile_name ?? null,
+        'profile_theme' => ProfileThemeService::forAuthor($commentModel->user),
+        'verified' => $commentModel->user->profile->verified == 1 ?? false ? true : false,
+        'member_tier' => $commentModel->user->getMemberTier(),
+      ];
+    };
+
+    $formattedComments = $comments->map(function ($comment) use ($resolveMentionsFromText, $formatCommentAuthor) {
       return [
         'id' => $comment->id,
         'content' => $comment->comment,
         'comment' => $this->resolveCommentHtml($comment),
         'is_anonymous' => $comment->is_anonymous,
         'deleted_parent_username' => $comment->deleted_parent_username ?? null,
-        'author' => [
-          'id' => $comment->user->id,
-          'username' => $comment->user->username,
-          'email' => $comment->user->email,
-          'profile_name' => $comment->user->profile->profile_name ?? null,
-          'profile_theme' => ProfileThemeService::forAuthor($comment->user),
-          'verified' => $comment->user->profile->verified == 1 ?? false ? true : false,
-          'member_tier' => $comment->user->getMemberTier(),
-        ],
+        'author' => $formatCommentAuthor($comment),
         'created_at' => $comment->created_at->diffForHumans(),
         'updated_at' => $comment->updated_at ? $comment->updated_at->diffForHumans() : null,
         'is_edited' => $comment->is_edited,
@@ -1228,7 +1198,7 @@ class TopicsController extends Controller
           'vote_value' => $vote->vote_value,
         ]),
         'mentions' => $comment->comment ? $this->filterMentionsByBlock($resolveMentionsFromText($comment->comment), $comment->user_id) : [],
-        'replies' => $comment->replies->map(function ($reply) use ($resolveMentionsFromText) {
+        'replies' => $comment->replies->map(function ($reply) use ($resolveMentionsFromText, $formatCommentAuthor) {
           // Sort level-3 replies so that a reply targeting a sibling appears right
           // after that sibling (sandwich ordering). Replies without a target_comment_id
           // keep their natural chronological position.
@@ -1254,15 +1224,7 @@ class TopicsController extends Controller
             'comment' => $this->resolveCommentHtml($reply),
             'is_anonymous' => $reply->is_anonymous,
             'deleted_parent_username' => $reply->getAttribute('deleted_parent_username') ?? null,
-            'author' => [
-              'id' => $reply->user->id,
-              'username' => $reply->user->username,
-              'email' => $reply->user->email,
-              'profile_name' => $reply->user->profile->profile_name ?? null,
-              'profile_theme' => ProfileThemeService::forAuthor($reply->user),
-              'verified' => $reply->user->profile->verified == 1 ?? false ? true : false,
-              'member_tier' => $reply->user->getMemberTier(),
-            ],
+            'author' => $formatCommentAuthor($reply),
             'created_at' => $reply->created_at->diffForHumans(),
             'updated_at' => $reply->updated_at ? $reply->updated_at->diffForHumans() : null,
             'is_edited' => $reply->is_edited,
@@ -1275,7 +1237,7 @@ class TopicsController extends Controller
               'vote_value' => $vote->vote_value,
             ]),
             'mentions' => $reply->comment ? $this->filterMentionsByBlock($resolveMentionsFromText($reply->comment), $reply->user_id) : [],
-            'replies' => $ordered->map(function ($subReply) use ($resolveMentionsFromText, $subReplies) {
+            'replies' => $ordered->map(function ($subReply) use ($resolveMentionsFromText, $subReplies, $formatCommentAuthor) {
               // Resolve target author from siblings so frontend can show "→ @user"
               $targetAuthor = null;
               if ($subReply->target_comment_id) {
@@ -1295,15 +1257,7 @@ class TopicsController extends Controller
                 'deleted_parent_username' => $subReply->getAttribute('deleted_parent_username') ?? null,
                 'target_comment_id' => $subReply->target_comment_id,
                 'target_author' => $targetAuthor,
-                'author' => [
-                  'id' => $subReply->user->id,
-                  'username' => $subReply->user->username,
-                  'email' => $subReply->user->email,
-                  'profile_name' => $subReply->user->profile->profile_name ?? null,
-                  'profile_theme' => ProfileThemeService::forAuthor($subReply->user),
-                  'verified' => $subReply->user->profile->verified == 1 ?? false ? true : false,
-                  'member_tier' => $subReply->user->getMemberTier(),
-                ],
+                'author' => $formatCommentAuthor($subReply),
                 'created_at' => $subReply->created_at->diffForHumans(),
                 'updated_at' => $subReply->updated_at ? $subReply->updated_at->diffForHumans() : null,
                 'is_edited' => $subReply->is_edited,
@@ -1480,7 +1434,7 @@ class TopicsController extends Controller
       'description' => 'required|string',
       'subforum_id' => 'nullable|exists:cyo_forum_subforums,id',  // Kiểm tra subforum_id
       'image_files' => 'nullable|array',
-      'image_files.*' => 'file|mimes:jpg,jpeg,png,bmp,gif,svg,webp,heic,heif|max:10240',  // 10MB max for each image
+      'image_files.*' => 'file|mimes:jpg,jpeg,png,bmp,gif,webp,heic,heif|max:10240',  // 10MB max for each image
       'cdn_image_id' => 'nullable|string',  // For mobile app: comma-separated IDs of already uploaded images
       'document_files' => 'nullable|array',
       'document_files.*' => 'file|mimes:pdf,doc,docx,txt|max:25600',  // 25MB max for each document
@@ -1767,13 +1721,11 @@ class TopicsController extends Controller
         'author' => $topic->anonymous ? [
           'id' => null,
           'username' => 'Ẩn danh',
-          'email' => null,
           'profile_name' => 'Người dùng ẩn danh',
           'verified' => false,
         ] : [
           'id' => $author->id,
           'username' => $author->username,
-          'email' => $author->email,
           'profile_name' => $author->profile->profile_name ?? null,  // Ensure profile_name is included
           'profile_theme' => ProfileThemeService::forAuthor($author),
         ],
@@ -1817,7 +1769,7 @@ class TopicsController extends Controller
       'description' => 'required|string',
       'subforum_id' => 'nullable|exists:cyo_forum_subforums,id',
       'image_files' => 'nullable|array',
-      'image_files.*' => 'file|mimes:jpg,jpeg,png,bmp,gif,svg,webp,heic,heif|max:10240',
+      'image_files.*' => 'file|mimes:jpg,jpeg,png,bmp,gif,webp,heic,heif|max:10240',
       'image_order' => 'nullable|string',
       'document_files' => 'nullable|array',
       'document_files.*' => 'file|mimes:pdf,doc,docx,txt|max:25600',
@@ -1834,23 +1786,25 @@ class TopicsController extends Controller
     // If kept_image_ids is NOT present in request, we fallback to existing DB (assume no deletion intended if field missing?
     // Or strictly require it? Better to fallback to DB if missing to prevent accidental wipe if frontend doesn't send it)
     if ($request->has('kept_image_ids')) {
-      $cdnImageIds = !empty($request->kept_image_ids) ? explode(',', $request->kept_image_ids) : [];
-      // Optional: Validate that these IDs were indeed part of the original topic or belong to user
-      // For simplicity allow provided list, but filtering against original is safer practice:
-      // $originalIds = !empty($topic->cdn_image_id) ? explode(',', $topic->cdn_image_id) : [];
-      // $cdnImageIds = array_intersect($cdnImageIds, $originalIds);
+      $requestedIds = !empty($request->kept_image_ids) ? explode(',', $request->kept_image_ids) : [];
+      $originalIds = !empty($topic->cdn_image_id) ? explode(',', $topic->cdn_image_id) : [];
+      $cdnImageIds = array_values(array_intersect(array_map('trim', $requestedIds), array_map('trim', $originalIds)));
     } else {
       $cdnImageIds = !empty($topic->cdn_image_id) ? explode(',', $topic->cdn_image_id) : [];
     }
 
     if ($request->has('kept_document_ids')) {
-      $cdnDocumentIds = !empty($request->kept_document_ids) ? explode(',', $request->kept_document_ids) : [];
+      $requestedIds = !empty($request->kept_document_ids) ? explode(',', $request->kept_document_ids) : [];
+      $originalIds = !empty($topic->cdn_document_id) ? explode(',', $topic->cdn_document_id) : [];
+      $cdnDocumentIds = array_values(array_intersect(array_map('trim', $requestedIds), array_map('trim', $originalIds)));
     } else {
       $cdnDocumentIds = !empty($topic->cdn_document_id) ? explode(',', $topic->cdn_document_id) : [];
     }
 
     if ($request->has('kept_video_ids')) {
-      $cdnVideoIds = !empty($request->kept_video_ids) ? explode(',', $request->kept_video_ids) : [];
+      $requestedIds = !empty($request->kept_video_ids) ? explode(',', $request->kept_video_ids) : [];
+      $originalIds = !empty($topic->cdn_video_id) ? explode(',', $topic->cdn_video_id) : [];
+      $cdnVideoIds = array_values(array_intersect(array_map('trim', $requestedIds), array_map('trim', $originalIds)));
     } else {
       $cdnVideoIds = !empty($topic->cdn_video_id) ? explode(',', $topic->cdn_video_id) : [];
     }
@@ -2228,14 +2182,12 @@ class TopicsController extends Controller
           'mentions' => $this->filterMentionsByBlock($resolveMentions($comment->comment), $comment->user_id),
           'author' => $comment->is_anonymous ? [
             'id' => null,
-            'username' => 'Người dùng ẩn danh',
-            'email' => null,
+            'username' => 'Ẩn danh',
             'profile_name' => 'Người dùng ẩn danh',
             'verified' => false,
           ] : [
             'id' => $comment->user->id,
             'username' => $comment->user->username,
-            'email' => $comment->user->email,
             'profile_name' => $comment->user->profile->profile_name ?? null,  // Handle case where profile might not exist
             'profile_theme' => ProfileThemeService::forAuthor($comment->user),
             'verified' => $comment->user->profile->verified == 1 ?? false ? true : false,
@@ -2647,10 +2599,13 @@ class TopicsController extends Controller
           'video_urls' => $savedTopic->topic->getVideos()->map(function ($content) {
             return config('app.url') . Storage::url($content->file_path);
           })->all(),
-          'author' => [
+          'author' => $savedTopic->topic->anonymous ? [
+            'id' => null,
+            'username' => 'Ẩn danh',
+            'profile_name' => 'Người dùng ẩn danh',
+          ] : [
             'id' => $savedTopic->topic->user->id,
             'username' => $savedTopic->topic->user->username,
-            'email' => $savedTopic->topic->user->email,
             'profile_name' => $savedTopic->topic->user->profile->profile_name ?? null,
             'profile_theme' => ProfileThemeService::forAuthor($savedTopic->topic->user),
           ],
@@ -2841,6 +2796,11 @@ class TopicsController extends Controller
   public function destroyTopic($id)
   {
     $topic = Topic::findOrFail($id);
+    $user = auth()->user();
+    if (!$user || ((int) $topic->user_id !== (int) $user->id && !$user->isStaff())) {
+      return response()->json(['message' => 'Bạn không có quyền xóa bài viết này.'], 403);
+    }
+
     $topic->delete();
 
     return response()->json(['message' => 'Topic deleted successfully.'], Response::HTTP_OK);
@@ -2855,6 +2815,11 @@ class TopicsController extends Controller
   public function destroyTopicVote($id)
   {
     $vote = TopicVote::findOrFail($id);
+    $user = auth()->user();
+    if (!$user || ((int) $vote->user_id !== (int) $user->id && !$user->isStaff())) {
+      return response()->json(['message' => 'Bạn không có quyền xóa lượt bình chọn này.'], 403);
+    }
+
     $vote->delete();
 
     return response()->json(['message' => 'Vote deleted successfully.'], Response::HTTP_OK);

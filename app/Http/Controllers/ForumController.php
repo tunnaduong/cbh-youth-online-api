@@ -276,13 +276,11 @@ class ForumController extends Controller
       'author' => $post->anonymous ? [
         'id' => null,
         'username' => 'Ẩn danh',
-        'email' => null,
         'profile_name' => 'Người dùng ẩn danh',
         'verified' => false,
       ] : [
         'id' => $post->user->id,
         'username' => $post->user->username,
-        'email' => $post->user->email,
         'profile_name' => $post->user->profile->profile_name ?? null,
         'profile_theme' => ProfileThemeService::forAuthor($post->user),
         'verified' => $post->user->profile->verified == 1 ?? false ? true : false,
@@ -329,7 +327,7 @@ class ForumController extends Controller
           ->orderBy('arrange', 'asc')
           ->with([
             'latestPublicTopic' => function ($q) {
-              $q->notFromBlockedUsers()->with(['user.profile']);
+              $q->notFromBlockedUsers()->with(['user:id,username', 'user.profile:id,auth_account_id,profile_name,verified']);
             }
           ]);
       }

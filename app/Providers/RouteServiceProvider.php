@@ -71,6 +71,28 @@ class RouteServiceProvider extends ServiceProvider
       return [Limit::perMinute(3)->by('cfs-min:' . $key), Limit::perDay(15)->by('cfs-day:' . $key)];
     });
 
+    RateLimiter::for('auth-login', function (Request $request) {
+      $identifier = strtolower((string) $request->input('username', ''));
+      return [
+        Limit::perMinute(10)->by('login-ip:' . $request->ip()),
+        Limit::perMinute(6)->by('login-acct:' . $request->ip() . '|' . $identifier),
+      ];
+    });
+
+    RateLimiter::for('auth-register', function (Request $request) {
+      return [
+        Limit::perMinute(5)->by('register-min:' . $request->ip()),
+        Limit::perHour(20)->by('register-hr:' . $request->ip()),
+      ];
+    });
+
+    RateLimiter::for('password-reset', function (Request $request) {
+      return [
+        Limit::perMinute(5)->by('pwd-reset-min:' . $request->ip()),
+        Limit::perHour(15)->by('pwd-reset-hr:' . $request->ip()),
+      ];
+    });
+
     $this->routes(function () {
       // Game proxy host (GameProxyService): registered first so the game's own
       // paths never reach the API / web routes. No session, cookies or CSRF.

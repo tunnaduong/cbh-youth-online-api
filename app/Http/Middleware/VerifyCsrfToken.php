@@ -15,8 +15,6 @@ class VerifyCsrfToken extends Middleware
      * @var array<int, string>
      */
     protected $except = [
-        // The wildcard '*' excludes all routes from CSRF protection.
-        // This is generally not recommended for web routes.
-        '*'
+        '/webhook/facebook',
     ];
 }

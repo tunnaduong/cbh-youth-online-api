@@ -44,8 +44,7 @@ class PasswordResetLinkController extends Controller
       return back()->with('status', __($status));
     }
 
-    throw ValidationException::withMessages([
-      'email' => [trans($status)],
-    ]);
+    // Do not reveal whether an email address is registered.
+    return back()->with('status', __(Password::RESET_LINK_SENT));
   }
 }

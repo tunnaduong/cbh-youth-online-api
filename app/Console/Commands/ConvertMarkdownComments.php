@@ -21,20 +21,12 @@ class ConvertMarkdownComments extends Command
 
   public function handle()
   {
-    $config = [
-      'renderer' => [
-        'soft_break' => "<br>\n",
-      ],
-    ];
-
-    $converter = new CommonMarkConverter($config);
-    $converter->getEnvironment()->addExtension(new AutolinkExtension());
     $comments = TopicComment::all();
     $count = 0;
 
     foreach ($comments as $comment) {
       // Chuyển markdown -> HTML
-      $html = $converter->convert($comment->comment)->getContent();
+      $html = \App\Support\MarkdownHelper::toSafeHtml((string) $comment->comment, true);
 
       // Ghi đè lên cột comment_html
       $comment->comment_html = $html;

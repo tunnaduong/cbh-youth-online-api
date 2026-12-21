@@ -1755,21 +1755,28 @@ class AdminController extends Controller
    */
   public function approveWithdrawal($id, Request $request)
   {
-    $withdrawal = \App\Models\WithdrawalRequest::findOrFail($id);
+    $admin = Auth::user();
 
-    if ($withdrawal->status !== 'pending') {
+    $withdrawal = \Illuminate\Support\Facades\DB::transaction(function () use ($id, $admin, $request) {
+      $withdrawal = \App\Models\WithdrawalRequest::where('id', $id)->lockForUpdate()->firstOrFail();
+
+      if ($withdrawal->status !== 'pending') {
+        return null;
+      }
+
+      // Tiền đã được trừ khi tạo yêu cầu (requestWithdrawal).
+      $withdrawal->update([
+        'status' => 'approved',
+        'admin_id' => $admin->id,
+        'admin_note' => $request->admin_note ?? null,
+      ]);
+
+      return $withdrawal;
+    });
+
+    if (!$withdrawal) {
       return response()->json(['message' => 'Yêu cầu này đã được xử lý'], 400);
     }
-
-    $admin = Auth::user();
-    // Tiền đã được trừ khi tạo yêu cầu (requestWithdrawal).
-    // Ở đây chỉ cần update status.
-
-    $withdrawal->update([
-      'status' => 'approved',
-      'admin_id' => $admin->id,
-      'admin_note' => $request->admin_note ?? null,
-    ]);
 
     return response()->json([
       'message' => 'Đã duyệt yêu cầu rút tiền',
@@ -1786,15 +1793,15 @@ class AdminController extends Controller
    */
   public function rejectWithdrawal($id, Request $request)
   {
-    $withdrawal = \App\Models\WithdrawalRequest::findOrFail($id);
-
-    if ($withdrawal->status !== 'pending') {
-      return response()->json(['message' => 'Yêu cầu này đã được xử lý'], 400);
-    }
-
     $admin = Auth::user();
 
-    \Illuminate\Support\Facades\DB::transaction(function () use ($withdrawal, $admin, $request) {
+    $withdrawal = \Illuminate\Support\Facades\DB::transaction(function () use ($id, $admin, $request) {
+      $withdrawal = \App\Models\WithdrawalRequest::where('id', $id)->lockForUpdate()->firstOrFail();
+
+      if ($withdrawal->status !== 'pending') {
+        return null;
+      }
+
       $withdrawal->update([
         'status' => 'rejected',
         'admin_id' => $admin->id,
@@ -1803,14 +1810,24 @@ class AdminController extends Controller
 
       // Hoàn lại điểm cho user
       // Chú ý: dùng type 'withdrawal' để cộng điểm (refund)
-      \App\Services\PointsService::addPoints(
+      $refunded = \App\Services\PointsService::addPoints(
         $withdrawal->user_id,
         $withdrawal->amount,
         'withdrawal',
         "Hoàn điểm từ chối rút tiền #MW{$withdrawal->id}",
         $withdrawal->id
       );
+
+      if (!$refunded) {
+        throw new \Exception('Failed to refund points');
+      }
+
+      return $withdrawal;
     });
+
+    if (!$withdrawal) {
+      return response()->json(['message' => 'Yêu cầu này đã được xử lý'], 400);
+    }
 
     return response()->json([
       'message' => 'Đã từ chối yêu cầu rút tiền',

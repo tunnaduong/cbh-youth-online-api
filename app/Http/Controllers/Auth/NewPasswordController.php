@@ -51,6 +51,12 @@ class NewPasswordController extends Controller
           'remember_token' => Str::random(60),
         ])->save();
 
+        if (method_exists($user, 'tokens')) {
+          $user->tokens()->delete();
+        }
+        \App\Services\TwoFactorService::forgetTrustedDevices($user->id);
+        \App\Models\Passkey::where('user_id', $user->id)->delete();
+
         event(new PasswordReset($user));
       }
     );

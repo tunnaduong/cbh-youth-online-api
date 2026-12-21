@@ -48,6 +48,19 @@ class PasswordResetController extends Controller
         /** @var \App\Models\AuthAccount $user **/
         $user->save();
 
+        // Revoke all other Sanctum tokens so previously compromised/other sessions end.
+        $currentTokenId = $request->user()?->currentAccessToken()?->id;
+        $user->tokens()
+            ->when($currentTokenId, fn ($q) => $q->where('id', '!=', $currentTokenId))
+            ->delete();
+        if ($currentTokenId) {
+            \App\Models\ExpoPushToken::where('user_id', $user->id)
+                ->where(function ($q) use ($currentTokenId) {
+                    $q->whereNull('token_id')->orWhere('token_id', '!=', $currentTokenId);
+                })
+                ->update(['is_active' => false]);
+        }
+
         // A remembered device plus the password is a full login, so a new
         // password sends every device back through the two-factor challenge.
         TwoFactorService::forgetTrustedDevices($user->id);

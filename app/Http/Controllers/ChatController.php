@@ -978,7 +978,8 @@ class ChatController extends Controller
       $fileRules[] = 'max:10240';  // 10MB max for image
       $fileRules[] = 'mimes:jpeg,png,jpg,gif,webp,heic,heif';
     } else {
-      $fileRules[] = 'max:102400';  // 100MB max for other files
+      $fileRules[] = 'max:25600';  // 25MB max for other safe files
+      $fileRules[] = 'mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,txt,zip,rar,7z,mp3,wav,ogg,m4a,jpeg,png,jpg,gif,webp,mp4,mov,avi,webm';
     }
 
     // Multi-attachment support (image/video only): same per-file rules as the
@@ -3802,6 +3803,10 @@ TEXT;
 
     $type = $request->input('type');
 
+    if ($isGuest && ($request->hasFile('file') || $request->hasFile('files') || $type !== 'text')) {
+      return response()->json(['message' => 'Bạn cần đăng nhập để gửi tệp hoặc media trong phòng chat công khai.'], 401);
+    }
+
     $fileRules = ['nullable', 'file'];
     if ($type === 'video') {
       $fileRules[] = 'max:102400';  // 100MB max for video
@@ -3810,7 +3815,8 @@ TEXT;
       $fileRules[] = 'max:10240';  // 10MB max for image
       $fileRules[] = 'mimes:jpeg,png,jpg,gif,webp,heic,heif';
     } else {
-      $fileRules[] = 'max:102400';  // 100MB max for other files
+      $fileRules[] = 'max:25600';  // 25MB max for other safe files
+      $fileRules[] = 'mimes:pdf,doc,docx,xls,xlsx,ppt,pptx,txt,zip,rar,7z,mp3,wav,ogg,m4a,jpeg,png,jpg,gif,webp,mp4,mov,avi,webm';
     }
 
     // Multi-attachment support (image/video only): same per-file rules as the

@@ -33,7 +33,7 @@ class AuthServiceProvider extends ServiceProvider
   {
     //
     Gate::define('viewApiDocs', function (?AuthAccount $user = null) {
-      return true;
+      return app()->isLocal() || ($user !== null && $user->isStaff());
     });
   }
 }

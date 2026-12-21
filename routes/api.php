@@ -69,8 +69,7 @@ Route::prefix('v1.0')->group(function () {
   // Home Route (optional auth so blocked users' posts can be hidden per viewer)
   Route::middleware('optional.auth')->get('/home', [ForumController::class, 'index']);
 
-  // File and User Content
-  Route::post('/upload', [FileUploadController::class, 'upload']);
+  // File and User Content (public read/avatar routes)
   Route::get('users/{username}/avatar', [UserController::class, 'getAvatar']);
   Route::get('users/{username}/cover', [UserController::class, 'getCoverPhoto']);
   Route::get('images/{path}', [\App\Http\Controllers\ImageVariantController::class, 'show'])
@@ -82,10 +81,10 @@ Route::prefix('v1.0')->group(function () {
   Route::get('og/page', [\App\Http\Controllers\OgImageController::class, 'page']);
   Route::get('/user-content/{id}', [FileUploadController::class, 'show']);
 
-  // Authentication & Password Reset
-  Route::post('/register', [AuthController::class, 'register']);
-  Route::post('/login', [AuthController::class, 'login']);
-  Route::post('/login/oauth', [AuthController::class, 'loginWithProvider']);
+  // Authentication & Password Reset (rate-limited)
+  Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:auth-register');
+  Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:auth-login');
+  Route::post('/login/oauth', [AuthController::class, 'loginWithProvider'])->middleware('throttle:auth-login');
   // Second step of a login for accounts with two-factor on. Guessing is
   // capped per account and per challenge in TwoFactorService; the throttle
   // here is only a coarse backstop.
@@ -110,10 +109,10 @@ Route::prefix('v1.0')->group(function () {
   Route::post('/oauth/exchange', [AuthController::class, 'exchangeOAuthCode']);
   Route::get('/oauth/callback', [AuthController::class, 'oauthCallback']);
   Route::post('/web-session/redeem', [AuthController::class, 'redeemWebHandoff'])->middleware('throttle:20,1');
-  Route::post('/password/reset/verify', [ForgotPasswordController::class, 'reset']);
+  Route::post('/password/reset/verify', [ForgotPasswordController::class, 'reset'])->middleware('throttle:password-reset');
   Route::get('/email/verify/{verificationCode}', [VerificationController::class, 'verify']);
-  Route::post('/password/reset', [ForgotPasswordController::class, 'sendResetLinkResponse']);
-  Route::post('/password/email', [ForgotPasswordController::class, 'sendResetLinkEmail']);
+  Route::post('/password/reset', [ForgotPasswordController::class, 'sendResetLinkResponse'])->middleware('throttle:password-reset');
+  Route::post('/password/email', [ForgotPasswordController::class, 'sendResetLinkEmail'])->middleware('throttle:password-reset');
 
   // Forum & Topic Browsing (optional auth: content from users blocked either
   // way relative to the viewer is dropped, guests see everything public)
@@ -426,6 +425,7 @@ Route::prefix('v1.0')->group(function () {
     Route::get('/user/archived-topics', [TopicsController::class, 'getArchivedTopics']);
     Route::post('/topics/{id}/archive', [TopicsController::class, 'archiveTopic']);
     Route::delete('/topics/{id}/archive', [TopicsController::class, 'unarchiveTopic']);
+    Route::post('/upload', [FileUploadController::class, 'upload']);
     Route::delete('/user-content/{id}', [FileUploadController::class, 'destroy']);
     Route::delete('/topics/{id}', [TopicsController::class, 'destroyTopic']);
     Route::put('/topics/{id}', [TopicsController::class, 'update']);

@@ -67,7 +67,7 @@ class AuthAccount extends Authenticatable implements MustVerifyEmail, \Filament\
    *
    * @var array<int, string>
    */
-  protected $hidden = ['password', 'two_factor_secret', 'two_factor_recovery_codes', 'two_factor_last_step'];
+  protected $hidden = ['password', 'provider_token', 'two_factor_secret', 'two_factor_recovery_codes', 'two_factor_last_step'];
 
   /**
    * The attributes that should be cast.

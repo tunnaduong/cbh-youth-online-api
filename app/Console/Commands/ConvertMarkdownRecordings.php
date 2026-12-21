@@ -22,15 +22,6 @@ class ConvertMarkdownRecordings extends Command
 
     public function handle()
     {
-        $config = [
-            'renderer' => [
-                'soft_break' => "<br>\n",
-            ],
-        ];
-
-        $converter = new CommonMarkConverter($config);
-        $converter->getEnvironment()->addExtension(new AutolinkExtension());
-
         $recordings = Recording::all();
         $count = 0;
 
@@ -38,7 +29,7 @@ class ConvertMarkdownRecordings extends Command
 
         foreach ($recordings as $recording) {
             // Chuyển markdown -> HTML
-            $html = $converter->convert($recording->description)->getContent();
+            $html = \App\Support\MarkdownHelper::toSafeHtml((string) $recording->description, true);
 
             if ($this->option('replace')) {
                 // Ghi đè lên cột description

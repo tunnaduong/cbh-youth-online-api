@@ -19,10 +19,10 @@ class PointsService
    * @param int|null $relatedId
    * @return bool
    */
-  public static function addPoints($userId, $amount, $type, $description, $relatedId = null)
+  public static function addPoints($userId, $amount, $type, $description, $relatedId = null, array $extraAttributes = [])
   {
     try {
-      DB::transaction(function () use ($userId, $amount, $type, $description, $relatedId) {
+      DB::transaction(function () use ($userId, $amount, $type, $description, $relatedId, $extraAttributes) {
         // lockForUpdate() - without it, two concurrent point mutations for
         // the same user (e.g. a double-tapped withdrawal, or two award
         // events landing at once) both read the same starting balance and
@@ -44,14 +44,14 @@ class PointsService
         Log::info("Points added for user {$userId}: {$oldPoints} -> {$newPoints} (+{$amount})");
 
         // Create transaction record
-        PointsTransaction::create([
+        PointsTransaction::create(array_merge([
           'user_id' => $userId,
           'type' => $type,
           'amount' => $amount,
           'status' => 'completed',
           'description' => $description,
           'related_id' => $relatedId,
-        ]);
+        ], $extraAttributes));
       });
 
       return true;
@@ -69,12 +69,13 @@ class PointsService
    * @param string $type deposit|withdrawal|purchase|earning|post|vote|comment
    * @param string $description
    * @param int|null $relatedId
+   * @param bool $requireSufficient
    * @return bool
    */
-  public static function deductPoints($userId, $amount, $type, $description, $relatedId = null)
+  public static function deductPoints($userId, $amount, $type, $description, $relatedId = null, bool $requireSufficient = false)
   {
     try {
-      DB::transaction(function () use ($userId, $amount, $type, $description, $relatedId) {
+      DB::transaction(function () use ($userId, $amount, $type, $description, $relatedId, $requireSufficient) {
         // See addPoints() above for why this needs lockForUpdate().
         $user = AuthAccount::where('id', $userId)->lockForUpdate()->first();
         if (!$user) {
@@ -82,6 +83,10 @@ class PointsService
         }
 
         $oldPoints = $user->points ?? 0;
+        if ($requireSufficient && $oldPoints < $amount) {
+          throw new \Exception('Insufficient points');
+        }
+
         $newPoints = max(0, $oldPoints - $amount);
         $user->points = $newPoints;
         $user->save();

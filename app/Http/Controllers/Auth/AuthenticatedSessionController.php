@@ -34,8 +34,12 @@ class AuthenticatedSessionController extends Controller
 
     $request->session()->regenerate();
 
-    // Get the return URL from query parameter or session, fallback to HOME
-    $returnUrl = $request->input('continue') ?? session('url.intended', RouteServiceProvider::HOME);
+    // Get the return URL from query parameter or session, fallback to HOME.
+    // Only allow internal relative paths to prevent open redirects.
+    $rawReturnUrl = $request->input('continue') ?? session('url.intended', RouteServiceProvider::HOME);
+    $returnUrl = (is_string($rawReturnUrl) && str_starts_with($rawReturnUrl, '/') && !preg_match('#^/[/\\\\]#', $rawReturnUrl))
+      ? $rawReturnUrl
+      : RouteServiceProvider::HOME;
 
     // Clear the intended URL from session
     session()->forget('url.intended');

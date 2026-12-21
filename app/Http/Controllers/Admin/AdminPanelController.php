@@ -582,32 +582,47 @@ class AdminPanelController extends Controller
    */
   public function approveDeposit($id)
   {
-    $deposit = PendingDeposit::findOrFail($id);
-    if ($deposit->status === 'completed') {
-      return response()->json(['message' => 'Giao dịch này đã được xử lý.'], 400);
-    }
+    $alreadyProcessed = DB::transaction(function () use ($id) {
+      $deposit = PendingDeposit::where('id', $id)->lockForUpdate()->firstOrFail();
+      if ($deposit->status === 'completed') {
+        return true;
+      }
 
-    DB::transaction(function () use ($deposit) {
-      PointsService::addPoints(
+      $added = PointsService::addPoints(
         $deposit->user_id,
         $deposit->expected_points,
         'deposit',
         'Nạp tiền (duyệt thủ công bởi admin): ' . number_format($deposit->amount_vnd) . " VND - {$deposit->deposit_code}",
         $deposit->id
       );
+      if (!$added) {
+        throw new \Exception('Failed to credit deposit points');
+      }
       $deposit->update(['status' => 'completed']);
+      return false;
     });
+
+    if ($alreadyProcessed) {
+      return response()->json(['message' => 'Giao dịch này đã được xử lý.'], 400);
+    }
 
     return response()->json(['message' => 'Đã xác nhận nạp tiền và cộng điểm.']);
   }
 
   public function expireDeposit($id)
   {
-    $deposit = PendingDeposit::findOrFail($id);
-    if ($deposit->status !== 'pending') {
+    $alreadyProcessed = DB::transaction(function () use ($id) {
+      $deposit = PendingDeposit::where('id', $id)->lockForUpdate()->firstOrFail();
+      if ($deposit->status !== 'pending') {
+        return true;
+      }
+      $deposit->update(['status' => 'expired']);
+      return false;
+    });
+
+    if ($alreadyProcessed) {
       return response()->json(['message' => 'Giao dịch này đã được xử lý.'], 400);
     }
-    $deposit->update(['status' => 'expired']);
     return response()->json(['message' => 'Đã hủy yêu cầu nạp tiền.']);
   }
 

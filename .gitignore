@@ -98,5 +98,8 @@ build/
 # Custom Rules
 # ===========================
 # Ignore system-wide .DS_Store recursively
+/.local/
+/public/pull.log
+/endpoint.txt
 **/.DS_Store
 /rr.claude/*.tmp.*

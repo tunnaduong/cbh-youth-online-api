@@ -16,12 +16,53 @@ class SEPayWebhookController extends Controller
    * @param Request $request
    * @return \Illuminate\Http\JsonResponse
    */
+  private function hasValidWebhookToken(Request $request): bool
+  {
+    $expected = trim((string) config('sepay.webhook_token'));
+    if ($expected === '') {
+      return false;
+    }
+
+    $candidates = [];
+    $authHeader = (string) $request->header('Authorization', '');
+    if (preg_match('/^(?:Apikey|Bearer)\s+(.+)$/i', trim($authHeader), $m)) {
+      $candidates[] = trim($m[1]);
+    }
+    if ($request->header('X-Webhook-Token')) {
+      $candidates[] = trim((string) $request->header('X-Webhook-Token'));
+    }
+
+    foreach ($candidates as $provided) {
+      if ($provided !== '' && hash_equals($expected, $provided)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   public function handleWebhook(Request $request)
   {
     try {
+      if (trim((string) config('sepay.webhook_token')) === '') {
+        Log::error('SEPay webhook rejected: SEPAY_WEBHOOK_TOKEN is not configured');
+        return response()->json(['success' => false, 'message' => 'Webhook authentication not configured'], 503);
+      }
+
+      if (!$this->hasValidWebhookToken($request)) {
+        Log::warning('SEPay webhook rejected: Invalid or missing webhook token', [
+          'ip' => $request->ip(),
+        ]);
+        return response()->json(['success' => false, 'message' => 'Unauthorized'], 401);
+      }
+
       $data = $request->all();
 
-      Log::info('SEPay webhook received', $data);
+      Log::info('SEPay webhook received', [
+        'id' => $data['id'] ?? null,
+        'transferType' => $data['transferType'] ?? null,
+        'transferAmount' => $data['transferAmount'] ?? null,
+      ]);
 
       // Validate required fields
       if (!isset($data['id']) || !isset($data['transferType']) || !isset($data['transferAmount'])) {
@@ -96,8 +137,8 @@ class SEPayWebhookController extends Controller
       // Pattern: MW471732757864 where if length > 10, first part is user ID, last 10 digits are timestamp
       if (preg_match('/MW(\d+)/i', $content, $matches)) {
         $rawId = $matches[1];
-        
-        // If length > 10, assume last 10 digits are timestamp, rest is user ID
+        $code = 'MW' . $rawId;
+
         if (strlen($rawId) > 10) {
           $userId = (int) substr($rawId, 0, -10);
         } else {
@@ -107,7 +148,7 @@ class SEPayWebhookController extends Controller
         Log::info('SEPay webhook: Parsed MW pattern', [
           'raw_id' => $rawId,
           'user_id' => $userId,
-          'content' => $content
+          'code' => $code,
         ]);
       } else {
         // Try to parse MW pattern (MW{user_id}{timestamp})
@@ -122,7 +163,7 @@ class SEPayWebhookController extends Controller
         } else {
           Log::warning('SEPay webhook: No transaction code found in content', [
             'content' => $content,
-            'data' => $data
+            'id' => $data['id'] ?? null,
           ]);
           return false;
         }
@@ -147,48 +188,59 @@ class SEPayWebhookController extends Controller
       $points = PointsService::convertVNDToPoints($netAmountVND);
 
       if ($points <= 0) {
-        Log::warning('SEPay webhook: Amount too small after fee', $data);
+        Log::warning('SEPay webhook: Amount too small after fee', ['id' => $data['id'] ?? null, 'transferAmount' => $amountVND]);
         return false;
       }
 
-      // Find and mark pending deposit as completed (if using MW code)
-      $pendingDeposit = null;
-      if ($code) {
-        $pendingDeposit = \App\Models\PendingDeposit::where('deposit_code', $code)
-          ->where('status', 'pending')
-          ->where('user_id', $userId)
-          ->first();
-      }
+      // Process atomically inside a locked transaction so concurrent webhook retries cannot double-credit.
+      $duplicate = DB::transaction(function () use ($userId, $points, $data, $code) {
+        $lockedUser = \App\Models\AuthAccount::where('id', $userId)->lockForUpdate()->first();
+        if (!$lockedUser) {
+          throw new \Exception('User not found during locked deposit processing');
+        }
 
-      // Add points to user
-      DB::transaction(function () use ($userId, $points, $data, $pendingDeposit) {
-        PointsService::addPoints(
+        if (
+          \App\Models\PointsTransaction::where('sepay_transaction_id', $data['id'])->lockForUpdate()->exists()
+          || (!empty($data['referenceCode']) && \App\Models\PointsTransaction::where('reference_code', $data['referenceCode'])->lockForUpdate()->exists())
+        ) {
+          return true;
+        }
+
+        $pendingDeposit = null;
+        if ($code) {
+          $pendingDeposit = \App\Models\PendingDeposit::where('deposit_code', $code)
+            ->where('user_id', $userId)
+            ->lockForUpdate()
+            ->first();
+        }
+
+        $added = PointsService::addPoints(
           $userId,
           $points,
           'deposit',
           "Nạp tiền qua SEPay: " . number_format($data['transferAmount'] ?? 0) . " VND",
-          null
+          $pendingDeposit?->id,
+          [
+            'sepay_transaction_id' => (string) $data['id'],
+            'reference_code' => $data['referenceCode'] ?? null,
+          ]
         );
 
-        // Store SEPay transaction info
-        $transaction = \App\Models\PointsTransaction::where('user_id', $userId)
-          ->where('type', 'deposit')
-          ->whereNull('sepay_transaction_id')
-          ->latest()
-          ->first();
-        
-        if ($transaction) {
-          $transaction->update([
-            'sepay_transaction_id' => $data['id'],
-            'reference_code' => $data['referenceCode'] ?? null,
-          ]);
+        if (!$added) {
+          throw new \Exception('Failed to add deposit points');
         }
 
-        // Mark pending deposit as completed
-        if ($pendingDeposit) {
+        if ($pendingDeposit && $pendingDeposit->status === 'pending') {
           $pendingDeposit->update(['status' => 'completed']);
         }
+
+        return false;
       });
+
+      if ($duplicate) {
+        Log::info('SEPay webhook: Duplicate deposit prevented inside transaction', ['sepay_id' => $data['id'] ?? null]);
+        return true;
+      }
 
       // Send notification to user
       try {
@@ -235,22 +287,58 @@ class SEPayWebhookController extends Controller
   private function processShopOrderPayment($data, $paymentCode)
   {
     try {
-      $order = \App\Models\ShopOrder::where('payment_code', $paymentCode)
-        ->where('payment_method', 'qr')
-        ->first();
+      $transferAmount = (int) ($data['transferAmount'] ?? 0);
+      $sepayId = isset($data['id']) ? (string) $data['id'] : null;
 
-      if (!$order) {
+      $result = DB::transaction(function () use ($paymentCode, $transferAmount, $sepayId) {
+        $hasSepayColumn = \Illuminate\Support\Facades\Schema::hasColumn('cyo_shop_orders', 'sepay_transaction_id');
+
+        if ($hasSepayColumn && $sepayId && \App\Models\ShopOrder::where('sepay_transaction_id', $sepayId)->lockForUpdate()->exists()) {
+          return ['status' => 'already_paid', 'order' => null];
+        }
+
+        $order = \App\Models\ShopOrder::where('payment_code', $paymentCode)
+          ->where('payment_method', 'qr')
+          ->lockForUpdate()
+          ->first();
+
+        if (!$order) {
+          return ['status' => 'not_found', 'order' => null];
+        }
+
+        if ($order->payment_status === 'paid') {
+          return ['status' => 'already_paid', 'order' => $order];
+        }
+
+        if ($transferAmount < $order->total_amount) {
+          return ['status' => 'low_amount', 'order' => $order];
+        }
+
+        $updates = [
+          'payment_status' => 'paid',
+          'status' => 'processing',
+          'paid_at' => now(),
+        ];
+        if ($hasSepayColumn && $sepayId) {
+          $updates['sepay_transaction_id'] = $sepayId;
+        }
+        $order->update($updates);
+
+        return ['status' => 'paid', 'order' => $order];
+      });
+
+      $order = $result['order'];
+      if ($result['status'] === 'not_found') {
         Log::warning('SEPay webhook: No shop order found for payment code', ['code' => $paymentCode]);
         return false;
       }
 
-      if ($order->payment_status === 'paid') {
-        Log::info('SEPay webhook: Shop order already paid', ['order_id' => $order->id]);
+      if ($result['status'] === 'already_paid') {
+        Log::info('SEPay webhook: Shop order already paid', ['order_id' => $order?->id, 'sepay_id' => $sepayId]);
         return true;
       }
 
-      $transferAmount = (int) ($data['transferAmount'] ?? 0);
-      if ($transferAmount < $order->total_amount) {
+      if ($result['status'] === 'low_amount') {
         Log::warning('SEPay webhook: Shop order transfer amount too low', [
           'order_id' => $order->id,
           'expected' => $order->total_amount,
@@ -258,12 +346,6 @@ class SEPayWebhookController extends Controller
         ]);
         return false;
       }
-
-      $order->update([
-        'payment_status' => 'paid',
-        'status' => 'processing',
-        'paid_at' => now(),
-      ]);
 
       try {
         \App\Services\NotificationService::createSystemNotification(

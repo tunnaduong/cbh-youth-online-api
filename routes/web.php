@@ -33,11 +33,13 @@ use Inertia\Inertia;
  * |
  */
 
-Route::get('/preview-mail', function () {
-  $user = App\Models\AuthAccount::first();
-  $material = App\Models\StudyMaterial::first();
-  return new App\Mail\StudyMaterialPurchasedMail($material, $user);
-});
+if (app()->isLocal()) {
+  Route::get('/preview-mail', function () {
+    $user = App\Models\AuthAccount::first();
+    $material = App\Models\StudyMaterial::first();
+    return new App\Mail\StudyMaterialPurchasedMail($material, $user);
+  });
+}
 
 Route::get('/unsubscribe/{account}', [NewsletterSubscriptionController::class, 'unsubscribe'])
   ->name('newsletter.unsubscribe');
@@ -120,19 +122,23 @@ Route::prefix('forum')->group(function () {
 
 // Recordings Routes
 Route::get('/recordings', [RecordingController::class, 'index'])->name('recordings.index');
-Route::get('/recordings/create', [RecordingController::class, 'create'])->name('recordings.create');
-Route::post('/recordings', [RecordingController::class, 'store'])->name('recordings.store');
+Route::middleware('auth')->group(function () {
+  Route::get('/recordings/create', [RecordingController::class, 'create'])->name('recordings.create');
+  Route::post('/recordings', [RecordingController::class, 'store'])->name('recordings.store');
+  Route::delete('/recordings/{recording}', [RecordingController::class, 'destroy'])->name('recordings.destroy');
+});
 Route::get('/recordings/{recording}', [RecordingController::class, 'show'])->name('recordings.show');
-Route::delete('/recordings/{recording}', [RecordingController::class, 'destroy'])->name('recordings.destroy');
 
 // Youth News Routes
 Route::get('/youth-news', [YouthNewsController::class, 'index'])->name('youth-news.index');
 Route::get('/api/youth-news', [YouthNewsController::class, 'youthNewsApi'])->name('youth-news.api');
 
-// View Tracking Test Route (for development)
-Route::get('/view-tracking-test', function () {
-  return Inertia::render('ViewTrackingTest');
-})->name('view-tracking.test');
+if (app()->isLocal()) {
+  // View Tracking Test Route (for development)
+  Route::get('/view-tracking-test', function () {
+    return Inertia::render('ViewTrackingTest');
+  })->name('view-tracking.test');
+}
 
 // Saved Posts Routes (requires authentication)
 Route::middleware('auth')->group(function () {

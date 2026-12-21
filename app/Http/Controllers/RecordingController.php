@@ -74,6 +74,11 @@ class RecordingController extends Controller
    */
   public function destroy(Recording $recording)
   {
+    $user = auth()->user();
+    if (!$user || ((int) ($recording->user_id ?? 0) !== (int) $user->id && !$user->isStaff())) {
+      abort(403, 'Bạn không có quyền xóa bản ghi này.');
+    }
+
     $recording->delete();
 
     return redirect()->route('recordings.index')

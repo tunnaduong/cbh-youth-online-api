@@ -145,8 +145,15 @@ class SEPayWebhookService
    */
   public static function isDuplicateTransaction($sepayId, $referenceCode = null)
   {
-    // Check by SePay transaction ID (primary check)
+    // Check by SePay transaction ID (primary check across points + shop orders)
     if (PointsTransaction::where('sepay_transaction_id', $sepayId)->exists()) {
+      return true;
+    }
+
+    if (
+      \Illuminate\Support\Facades\Schema::hasColumn('cyo_shop_orders', 'sepay_transaction_id')
+      && \App\Models\ShopOrder::where('sepay_transaction_id', (string) $sepayId)->exists()
+    ) {
       return true;
     }
 

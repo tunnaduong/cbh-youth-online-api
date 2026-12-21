@@ -43,15 +43,21 @@ class FileUploadController extends Controller
    */
   public function upload(Request $request)
   {
+    $user = $request->user();
+    if (!$user) {
+      return response()->json(['error' => 'User not authenticated'], 401);
+    }
+
     $request->validate([
-      'file' => 'required|file|max:102400',
-      'uid' => 'required|integer',
+      'file' => 'required|file|max:51200|mimes:jpg,jpeg,png,gif,webp,bmp,heic,heif,mp4,mov,avi,mkv,webm,mp3,wav,ogg,m4a,txt,doc,docx,xls,xlsx,ppt,pptx,pdf',
+      'uid' => 'nullable|integer',
     ], [
-      'file.max' => 'Tệp quá lớn. Kích thước tối đa là 100MB.',
+      'file.max' => 'Tệp quá lớn. Kích thước tối đa là 50MB.',
+      'file.mimes' => 'Định dạng tệp không được phép tải lên.',
     ]);
 
     $file = $request->file('file');
-    $extension = strtolower($file->getClientOriginalExtension());
+    $extension = strtolower($file->getClientOriginalExtension() ?: $file->guessExtension() ?: '');
     $folder = 'others';
 
     switch ($extension) {
@@ -61,8 +67,8 @@ class FileUploadController extends Controller
       case 'gif':
       case 'webp':
       case 'bmp':
-      case 'svg':
-      case 'avif':
+      case 'heic':
+      case 'heif':
         $folder = 'images';
         break;
 
@@ -77,6 +83,7 @@ class FileUploadController extends Controller
       case 'mp3':
       case 'wav':
       case 'ogg':
+      case 'm4a':
         $folder = 'sounds';
         break;
 
@@ -85,20 +92,23 @@ class FileUploadController extends Controller
       case 'docx':
       case 'xls':
       case 'xlsx':
+      case 'ppt':
+      case 'pptx':
       case 'pdf':
         $folder = 'documents';
         break;
+
+      default:
+        return response()->json(['message' => 'Định dạng tệp không được phép tải lên.'], 422);
     }
 
     $originalName = pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME);
-    $fileName = time() . '_' . Str::random(6) . '_' . Str::slug($originalName) . '.' . $extension;
+    $fileName = time() . '_' . Str::random(6) . '_' . (Str::slug($originalName) ?: 'file') . '.' . $extension;
 
     $path = $file->storeAs($folder, $fileName, 'public');
 
-    $userId = $request->uid;
-    if (!$userId) {
-      return response()->json(['error' => 'User not authenticated'], 401);
-    }
+    // Always bind uploaded content to the authenticated user rather than trusting client-supplied uid.
+    $userId = $user->id;
 
     $isVideo = $folder === 'videos';
     $isImage = $folder === 'images';
@@ -160,6 +170,11 @@ class FileUploadController extends Controller
   public function destroy($id)
   {
     $content = UserContent::findOrFail($id);
+    $user = Auth::user();
+    if (!$user || ((int) $content->user_id !== (int) $user->id && !$user->isStaff())) {
+      return response()->json(['message' => 'Bạn không có quyền xóa tệp này.'], 403);
+    }
+
     $content->delete();
 
     return response()->json(['message' => 'Content deleted successfully.'], Response::HTTP_OK);

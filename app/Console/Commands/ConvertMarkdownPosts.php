@@ -22,20 +22,12 @@ class ConvertMarkdownPosts extends Command
 
   public function handle()
   {
-    $config = [
-      'renderer' => [
-        'soft_break' => "<br>\n",
-      ],
-    ];
-
-    $converter = new CommonMarkConverter($config);
-    $converter->getEnvironment()->addExtension(new AutolinkExtension());
     $posts = Topic::all();
     $count = 0;
 
     foreach ($posts as $post) {
       // Chuyển markdown -> HTML
-      $html = $converter->convert($post->description)->getContent();
+      $html = \App\Support\MarkdownHelper::toSafeHtml((string) $post->description, true);
 
       if ($this->option('replace')) {
         // Ghi đè lên cột description

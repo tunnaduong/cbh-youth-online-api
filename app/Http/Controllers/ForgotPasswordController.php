@@ -36,17 +36,19 @@ class ForgotPasswordController extends Controller
     // Find the user to get the email
     $user = \App\Models\User::where('email', $request->email)->first();
 
-    if (!$user) {
-      return response()->json(['status' => 'error', 'message' => 'Không tìm thấy tài khoản với email này.'], 404); // Not Found
+    if ($user) {
+      // Generate the reset token
+      $token = Password::broker()->createToken($user);
+
+      // Send the reset password email using notification
+      $user->notify(new ResetPassword($token, $user->email));
     }
 
-    // Generate the reset token
-    $token = Password::broker()->createToken($user);
-
-    // Send the reset password email using notification
-    $user->notify(new ResetPassword($token, $user->email));
-
-    return response()->json(['status' => 'success', 'message' => 'Email reset mật khẩu đã được gửi.']);
+    // Always return the same response so callers cannot enumerate registered emails.
+    return response()->json([
+      'status' => 'success',
+      'message' => 'Nếu email tồn tại trong hệ thống, liên kết đặt lại mật khẩu đã được gửi.',
+    ]);
   }
 
   /**
@@ -75,7 +77,7 @@ class ForgotPasswordController extends Controller
     $user = \App\Models\User::where('email', $request->email)->first();
 
     if (!$user) {
-      return response()->json(['status' => 'error', 'message' => 'Không tìm thấy người dùng.'], 404); // Not Found
+      return response()->json(['status' => 'error', 'message' => 'Liên kết hoặc mã đặt lại mật khẩu không hợp lệ.'], 422);
     }
 
     // Reset the password
@@ -84,6 +86,14 @@ class ForgotPasswordController extends Controller
       function ($user, $password) {
         $user->password = bcrypt($password);
         $user->save();
+
+        // Revoke every existing API token and push token so sessions opened
+        // with the old password cannot stay active.
+        if (method_exists($user, 'tokens')) {
+          $user->tokens()->delete();
+        }
+        \App\Models\ExpoPushToken::deactivateForUser((int) $user->id);
+        \App\Models\NotificationSubscription::removeForUser((int) $user->id);
 
         // Same as changing the password while signed in: remembered devices
         // have to pass the two-factor challenge again.
