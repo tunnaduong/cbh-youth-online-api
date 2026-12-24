@@ -144,7 +144,7 @@ class AdminPanelController extends Controller
   public function topics(Request $request)
   {
     $query = Topic::query()
-      ->select(['id', 'subforum_id', 'user_id', 'title', 'description', 'pinned', 'hidden', 'privacy', 'anonymous', 'created_at'])
+      ->select(['id', 'subforum_id', 'user_id', 'title', 'description', 'pinned', 'hidden', 'privacy', 'anonymous', 'is_ai_generated', 'created_at'])
       ->with(['user:id,username', 'subforum:id,name'])
       ->withCount('comments');
 
@@ -158,6 +158,9 @@ class AdminPanelController extends Controller
     }
     if ($request->filled('privacy')) {
       $query->where('privacy', $request->privacy);
+    }
+    if ($request->filled('is_ai_generated')) {
+      $query->where('is_ai_generated', $request->boolean('is_ai_generated'));
     }
     if ($request->filled('subforum_id')) {
       $query->where('subforum_id', $request->subforum_id);
@@ -185,15 +188,17 @@ class AdminPanelController extends Controller
     $data = $request->validate([
       'hidden' => 'sometimes|boolean',
       'pinned' => 'sometimes|boolean',
+      'is_ai_generated' => 'sometimes|boolean',
     ]);
 
     $topic = Topic::findOrFail($id);
     $topic->fill([
       'hidden' => array_key_exists('hidden', $data) ? (int) $data['hidden'] : $topic->hidden,
       'pinned' => $data['pinned'] ?? $topic->pinned,
+      'is_ai_generated' => $data['is_ai_generated'] ?? $topic->is_ai_generated,
     ])->save();
 
-    return response()->json(['message' => 'Đã cập nhật bài viết.', 'topic' => $topic->only(['id', 'hidden', 'pinned'])]);
+    return response()->json(['message' => 'Đã cập nhật bài viết.', 'topic' => $topic->only(['id', 'hidden', 'pinned', 'is_ai_generated'])]);
   }
 
   public function deleteTopic($id)

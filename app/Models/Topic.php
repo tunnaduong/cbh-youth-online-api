@@ -84,6 +84,7 @@ class Topic extends Model
     'hidden',
     'hidden_from_latest',
     'anonymous',
+    'is_ai_generated',
     'privacy',
     'is_muted',
     'cdn_video_id',
@@ -98,6 +99,7 @@ class Topic extends Model
    */
   protected $casts = [
     'is_muted' => 'boolean',
+    'is_ai_generated' => 'boolean',
     'edited_at' => 'datetime',
   ];
 

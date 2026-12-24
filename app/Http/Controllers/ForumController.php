@@ -286,6 +286,7 @@ class ForumController extends Controller
         'verified' => $post->user->profile->verified == 1 ?? false ? true : false,
       ],
       'anonymous' => $post->anonymous,
+      'is_ai_generated' => (bool) $post->is_ai_generated,
       'created_at' => Carbon::parse($post->created_at)->diffForHumans(),
       'is_edited' => $post->is_edited,
       'reply_count' => $this->roundToNearestFive($post->reply_count) . '+',

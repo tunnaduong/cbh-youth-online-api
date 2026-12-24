@@ -233,6 +233,7 @@ class SearchController extends Controller
       })->all(),
       'created_at' => $post->created_at->diffForHumans(),
       'is_edited' => $post->is_edited,
+      'is_ai_generated' => (bool) $post->is_ai_generated,
       // An anonymous post names nobody here either (same shape the feed uses).
       'author' => $post->anonymous ? [
         'id' => null,

@@ -177,6 +177,7 @@ class TopicsController extends Controller
         'hidden_from_latest',
         'pinned',
         'anonymous',
+        'is_ai_generated',
         'cdn_image_id',
         'cdn_document_id',
         'cdn_video_id',
@@ -536,6 +537,7 @@ class TopicsController extends Controller
         'member_tier' => $topic->user->getMemberTier(),
       ],
       'anonymous' => $topic->anonymous,
+      'is_ai_generated' => (bool) $topic->is_ai_generated,
       // Archived posts are filtered out of every listing except the author's
       // own profile and archive, so this is really only ever true there.
       'archived' => (bool) $topic->hidden,
@@ -1332,6 +1334,7 @@ class TopicsController extends Controller
           'verified' => $topic->user->profile->verified == 1 ?? false ? true : false,
         ],
         'anonymous' => $topic->anonymous,
+        'is_ai_generated' => (bool) $topic->is_ai_generated,
         // The composer reads these back when opening a post for editing. They
         // used to be missing from this payload, so the edit form fell back to
         // its own defaults (no subforum, privacy "public") and then submitted
@@ -1445,6 +1448,7 @@ class TopicsController extends Controller
       'visibility' => 'nullable|integer|in:0,1',  // 0: public, 1: private (for hidden field)
       'privacy' => 'nullable|string|in:public,followers,private',  // public, followers, private
       'anonymous' => 'nullable|boolean',  // Anonymous posting
+      'is_ai_generated' => 'nullable|boolean',  // AI-generated content disclosure
       'is_muted' => 'nullable|boolean',  // Video muted status
     ]);
 
@@ -1621,6 +1625,7 @@ class TopicsController extends Controller
       'hidden' => (int) ($request->visibility ?? 0),
       'privacy' => $request->privacy ?? 'public',  // Default to public if not provided
       'anonymous' => $request->boolean('anonymous', false),  // Default to false if not provided
+      'is_ai_generated' => $request->boolean('is_ai_generated', false),
       'is_muted' => $request->boolean('is_muted', false),  // Default to false if not provided
     ]);
 
@@ -1730,7 +1735,8 @@ class TopicsController extends Controller
           'profile_theme' => ProfileThemeService::forAuthor($author),
         ],
         'anonymous' => $topic->anonymous,
-        'time' => Carbon::parse($topic->created_at)->diffForHumans(),  // You can dynamically calculate the time difference if needed
+        'is_ai_generated' => (bool) $topic->is_ai_generated,
+        'time' => Carbon::parse($topic->created_at)->diffForHumans(),  // Time in human-readable format if needed
         'is_edited' => false,
         'is_muted' => $topic->is_muted,
         'comments' => '00+',  // Adjust this based on actual comment count if necessary
@@ -1778,6 +1784,7 @@ class TopicsController extends Controller
       'visibility' => 'nullable|integer|in:0,1',
       'privacy' => 'nullable|string|in:public,followers,private',
       'anonymous' => 'nullable|boolean',
+      'is_ai_generated' => 'nullable|boolean',
       'is_muted' => 'nullable|boolean',
     ]);
 
@@ -1940,6 +1947,9 @@ class TopicsController extends Controller
     $topic->hidden = $request->visibility ?? 0;
     $topic->privacy = $request->privacy ?? 'public';
     $topic->anonymous = $request->boolean('anonymous', false);
+    if ($request->has('is_ai_generated')) {
+      $topic->is_ai_generated = $request->boolean('is_ai_generated');
+    }
 
     // Content moderation: run on every edit unless the user is exempt.
     if (!\App\Services\ContentModerationService::isExempt($request->user())) {
@@ -2589,6 +2599,7 @@ class TopicsController extends Controller
           'title' => $savedTopic->topic->title,
           'content' => $savedTopic->topic->description,
           'anonymous' => $savedTopic->topic->anonymous,
+          'is_ai_generated' => (bool) $savedTopic->topic->is_ai_generated,
           'created_at' => $savedTopic->topic->created_at,
           'updated_at' => $savedTopic->topic->updated_at,
           'is_edited' => $savedTopic->topic->is_edited,

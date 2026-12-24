@@ -629,6 +629,7 @@ class UserController extends Controller
         'verified' => $post->author->profile->verified == 1 ? true : false,
       ],
       'anonymous' => $post->anonymous,
+      'is_ai_generated' => (bool) $post->is_ai_generated,
       // Only ever true for the author's own profile - getUserPosts() filters
       // archived posts out for everyone else.
       'archived' => (bool) $post->hidden,
