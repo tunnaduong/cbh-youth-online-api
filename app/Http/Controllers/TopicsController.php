@@ -1191,6 +1191,7 @@ class TopicsController extends Controller
         'created_at' => $comment->created_at->diffForHumans(),
         'updated_at' => $comment->updated_at ? $comment->updated_at->diffForHumans() : null,
         'is_edited' => $comment->is_edited,
+        'ai_thinking' => $comment->isAiThinking(),
         'image_urls' => $comment->image_urls
           ? array_map(fn($p) => ImageVariantService::urlForPath($p), $comment->image_urls)
           : [],
@@ -1230,6 +1231,7 @@ class TopicsController extends Controller
             'created_at' => $reply->created_at->diffForHumans(),
             'updated_at' => $reply->updated_at ? $reply->updated_at->diffForHumans() : null,
             'is_edited' => $reply->is_edited,
+            'ai_thinking' => $reply->isAiThinking(),
             'image_urls' => $reply->image_urls
               ? array_map(fn($p) => ImageVariantService::urlForPath($p), $reply->image_urls)
               : [],
@@ -1263,6 +1265,7 @@ class TopicsController extends Controller
                 'created_at' => $subReply->created_at->diffForHumans(),
                 'updated_at' => $subReply->updated_at ? $subReply->updated_at->diffForHumans() : null,
                 'is_edited' => $subReply->is_edited,
+                'ai_thinking' => $subReply->isAiThinking(),
                 'image_urls' => $subReply->image_urls
                   ? array_map(fn($p) => ImageVariantService::urlForPath($p), $subReply->image_urls)
                   : [],
@@ -2189,6 +2192,7 @@ class TopicsController extends Controller
           'created_at' => $comment->created_at,
           'updated_at' => $comment->updated_at,
           'is_edited' => $comment->is_edited,
+          'ai_thinking' => $comment->isAiThinking(),
           'mentions' => $this->filterMentionsByBlock($resolveMentions($comment->comment), $comment->user_id),
           'author' => $comment->is_anonymous ? [
             'id' => null,
@@ -2242,8 +2246,9 @@ class TopicsController extends Controller
 
     // Allow edited comments that add /ai, /summary, or @yoyo.ai to receive a reply
     // (GenerateCommentAiReply skips comments it already answered).
+    $aiThinking = false;
     if (($comment->moderation_status ?? 'approved') === 'approved') {
-      \App\Jobs\GenerateCommentAiReply::dispatchFor($comment->fresh() ?? $comment);
+      $aiThinking = \App\Jobs\GenerateCommentAiReply::dispatchFor($comment->fresh() ?? $comment);
     }
 
     if ($request->wantsJson()) {
@@ -2274,6 +2279,7 @@ class TopicsController extends Controller
         ],
         'created_at' => Carbon::parse($comment->created_at)->diffForHumans(),
         'is_edited' => $comment->is_edited,
+        'ai_thinking' => $aiThinking,
         'votes' => $comment->votes,
       ]);
     }
@@ -2401,8 +2407,9 @@ class TopicsController extends Controller
     }
 
     // A reply to Yoyo AI or a comment tagging it gets an answer from it.
+    $aiThinking = false;
     if (($commentModerationOutcome['action'] ?? '') === 'approved') {
-      \App\Jobs\GenerateCommentAiReply::dispatchFor($comment->fresh() ?? $comment);
+      $aiThinking = \App\Jobs\GenerateCommentAiReply::dispatchFor($comment->fresh() ?? $comment);
     }
 
     // Load the comment's author profile details
@@ -2452,6 +2459,7 @@ class TopicsController extends Controller
       ],
       'created_at' => Carbon::parse($comment->created_at)->diffForHumans(),
       'is_edited' => false,
+      'ai_thinking' => $aiThinking,
       'image_urls' => $comment->image_urls
         ? array_map(fn($p) => ImageVariantService::urlForPath($p), $comment->image_urls)
         : [],

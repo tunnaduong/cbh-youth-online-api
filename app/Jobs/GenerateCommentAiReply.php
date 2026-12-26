@@ -35,26 +35,40 @@ class GenerateCommentAiReply implements ShouldQueue
   public function __construct(private int $commentId) {}
 
   /**
-   * Queue an answer if the comment is addressed to Yoyo AI.
+   * Queue an answer if the comment is addressed to Yoyo AI. Returns whether
+   * an answer was queued so clients can show the "Yoyo AI is thinking" line.
    */
-  public static function dispatchFor(TopicComment $comment): void
+  public static function dispatchFor(TopicComment $comment): bool
   {
+    $marked = false;
     try {
       $aiAccount = self::aiAccount();
       if (!$aiAccount || !self::isAddressedToAi($comment, $aiAccount)) {
-        return;
+        return false;
       }
 
       $key = 'ai-comment-reply:' . $comment->user_id;
       if (RateLimiter::tooManyAttempts($key, self::MAX_PER_HOUR)) {
-        return;
+        return false;
       }
       RateLimiter::hit($key, 3600);
 
+      $requestedAt = now();
+      TopicComment::whereKey($comment->id)->update(['ai_reply_requested_at' => $requestedAt]);
+      $marked = true;
+
       self::dispatch($comment->id)->afterCommit();
+      return true;
     } catch (\Throwable $e) {
+      if ($marked) {
+        try {
+          TopicComment::whereKey($comment->id)->update(['ai_reply_requested_at' => null]);
+        } catch (\Throwable $ignored) {
+        }
+      }
       // Never let the extra reply break posting the comment.
       Log::warning('GenerateCommentAiReply dispatch failed', ['comment' => $comment->id, 'error' => $e->getMessage()]);
+      return false;
     }
   }
 
@@ -103,6 +117,17 @@ class GenerateCommentAiReply implements ShouldQueue
   }
 
   public function handle(AiChatService $ai): void
+  {
+    try {
+      $this->answer($ai);
+    } finally {
+      // Whatever happened (answer, skip, failure), the "Yoyo AI is thinking"
+      // line under the comment must disappear.
+      TopicComment::whereKey($this->commentId)->update(['ai_reply_requested_at' => null]);
+    }
+  }
+
+  private function answer(AiChatService $ai): void
   {
     $comment = TopicComment::with('user.profile')->find($this->commentId);
     $aiAccount = self::aiAccount();

@@ -68,12 +68,30 @@ class TopicComment extends Model
     'is_anonymous',
     'deleted_parent_username',
     'moderation_status',
+    'ai_reply_requested_at',
   ];
 
   protected $casts = [
     'image_urls' => 'array',
     'edited_at' => 'datetime',
+    'ai_reply_requested_at' => 'datetime',
   ];
+
+  /**
+   * The window Yoyo AI's "thinking" line stays visible for a comment. The job
+   * clears the timestamp when it finishes, so this only matters when a queue
+   * worker died or never picked the job up.
+   */
+  public const AI_THINKING_TTL_SECONDS = 300;
+
+  public function isAiThinking(): bool
+  {
+    if ($this->ai_reply_requested_at === null) {
+      return false;
+    }
+
+    return $this->ai_reply_requested_at->gt(now()->subSeconds(self::AI_THINKING_TTL_SECONDS));
+  }
 
   /**
    * Get the topic that the comment belongs to.
